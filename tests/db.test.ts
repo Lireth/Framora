@@ -437,6 +437,42 @@ describe('作用域与筛选', () => {
       db.queryPhotos({ scope: 'all', dateFrom: '2026-01-01', dateTo: '2026-04-01' }).total,
     ).toBe(1)
   })
+
+  it('日期范围筛选命中 sort_ts 索引区间（防止回退为整索引扫描）', () => {
+    const f = newFolder('C:\\pics')
+    const hit = seed(f, 'apr', { takenAt: Date.parse('2026-04-10T12:00:00') })
+    seed(f, 'mar', { takenAt: Date.parse('2026-03-10T12:00:00') })
+
+    // 捕获 queryPhotos 实际提交给 SQLite 的语句：断言基于真实 SQL，
+    // 避免在测试里复制一份 WHERE 条件导致被改回时仍然通过
+    const spy = vi.spyOn(Database.prototype, 'prepare')
+    const r = db.queryPhotos({ scope: 'all', dateFrom: '2026-04-01', dateTo: '2026-04-30' })
+    const sql = spy.mock.calls
+      .map((c) => c[0])
+      .find((s) => s.includes('COUNT(*) OVER()') && s.includes('@dateFrom'))
+    spy.mockRestore()
+
+    expect(r.total).toBe(1)
+    expect(r.items[0]?.id).toBe(hit)
+    expect(sql).toBeDefined()
+
+    const raw = new Database(path.join(userData, 'framora.db'))
+    const plan = raw
+      .prepare(`EXPLAIN QUERY PLAN ${sql}`)
+      .all({
+        dateFrom: Date.parse('2026-04-01T00:00:00'),
+        dateTo: Date.parse('2026-04-30T23:59:59.999'),
+        _limit: 500,
+        _offset: 0,
+      }) as { detail: string }[]
+    raw.close()
+
+    // 应命中 sort_ts 区间定位（规划器实际选用 folder+sort 复合索引，区间仍落在 sort_ts 上）；
+    // 旧写法 COALESCE(...) 时该条件只剩 folder_id=? 等值查找，日期区间不再参与索引
+    expect(
+      plan.some((p) => p.detail.startsWith('SEARCH') && p.detail.includes('sort_ts>?')),
+    ).toBe(true)
+  })
 })
 
 describe('排序', () => {

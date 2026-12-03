@@ -1402,12 +1402,14 @@ function buildPhotoFilter(q: PhotoQuery): { whereSql: string; params: Record<str
         WHERE pt.photo_id = p.id AND t.deleted_at IS NULL)`,
     )
   }
+  // 日期比较直接引用生成列 sort_ts（值即 COALESCE(taken_at, imported_at)）：
+  // 写成 COALESCE 表达式时规划器不会映射到 sort_ts 索引，日期区间无法参与索引定位
   if (q.dateFrom) {
-    where.push('COALESCE(p.taken_at, p.imported_at) >= @dateFrom')
+    where.push('p.sort_ts >= @dateFrom')
     params.dateFrom = new Date(`${q.dateFrom}T00:00:00`).getTime()
   }
   if (q.dateTo) {
-    where.push('COALESCE(p.taken_at, p.imported_at) <= @dateTo')
+    where.push('p.sort_ts <= @dateTo')
     params.dateTo = new Date(`${q.dateTo}T23:59:59.999`).getTime()
   }
   if (q.minRating && q.minRating > 0) {

@@ -20,6 +20,7 @@ import {
   updatePhotoPath,
 } from './db'
 import { enqueueThumb } from './thumbs'
+import { enqueueContentHash } from './contentHash'
 import { logError } from './log'
 import { IMAGE_EXT_SET, KNOWN_UNSUPPORTED_EXT_SET, normalizeExt } from '@shared/formats'
 import type { ExportEvent, ImportResult, ScanEvent, WatchEvent } from '@shared/types'
@@ -372,9 +373,15 @@ export async function importFolder(folderPath: string): Promise<ImportResult> {
     added = newIds.length
     updated = updates.length
 
-    // 4. 统一入队缩略图生成
-    for (const id of newIds) enqueueThumb(id)
-    for (const u of updates) enqueueThumb(u.id)
+    // 4. 统一入队缩略图与内容哈希（更新的行哈希已被置空，需重算——FEAT-25）
+    for (const id of newIds) {
+      enqueueThumb(id)
+      enqueueContentHash(id)
+    }
+    for (const u of updates) {
+      enqueueThumb(u.id)
+      enqueueContentHash(u.id)
+    }
 
     broadcastScan({
       phase: 'done',
@@ -536,6 +543,7 @@ export async function trackNewFile(folderId: number, filePath: string): Promise<
       imported_at: Date.now(),
     })
     enqueueThumb(id)
+    enqueueContentHash(id)
     const row = findPhotoByPath(filePath)
     broadcastWatch({ type: 'add', folderId, photo: row ?? undefined })
     return true
@@ -609,7 +617,10 @@ export async function trackNewFilesBatch(
   }
   if (rows.length) {
     const ids = insertPhotosBatch(rows)
-    for (const id of ids) enqueueThumb(id)
+    for (const id of ids) {
+      enqueueThumb(id)
+      enqueueContentHash(id)
+    }
     // 集合插入为 INSERT OR IGNORE（防监听事件竞态重复入库）：数量一致时按下标对齐；
     // 出现竞态插入时以「路径现已索引」为准（对用户同样是新增）
     if (ids.length === rows.length) {
@@ -642,6 +653,8 @@ export function trackChangedFile(folderId: number, filePath: string): void {
       if (row.missing) patch.missing = 0
       updatePhotoFileFields(row.id, patch)
       enqueueThumb(row.id)
+      // 内容可能已变：哈希已在字段更新时置空，重新入队补算（FEAT-25）
+      enqueueContentHash(row.id)
       broadcastWatch({ type: 'change', folderId, id: row.id })
     })
     .catch((err) => logError('trackChangedFile', err))

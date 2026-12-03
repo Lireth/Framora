@@ -15,6 +15,7 @@ import { extractRawPreview } from './rawPreview'
 import { broadcastExport } from './scanner'
 import { logError } from './log'
 import { IO_CONCURRENCY, assertFreeSpace, mapLimited } from './disk'
+import { enqueueContentHash } from './contentHash'
 import { isRawExt } from '@shared/formats'
 import type {
   BackupInfo,
@@ -855,6 +856,8 @@ export async function saveEdits(
   // 若进程在重建完成前退出，状态仍为 1 会让陈旧缩略图永久固化——置 0 后由启动续跑补齐
   setThumbStatus(id, 0)
   enqueueThumb(id)
+  // 写回改变了文件内容：内容哈希已在字段更新时置空，重新入队补算（FEAT-25）
+  enqueueContentHash(id)
   scheduleBackupBudgetCheck()
 }
 
@@ -935,4 +938,5 @@ export async function revertEdits(id: number, backupName?: string): Promise<void
   // 与 saveEdits 同款：状态置 0 再入队，崩溃窗口内不会留下与新内容不符的旧缩略图（O4）
   setThumbStatus(id, 0)
   enqueueThumb(id)
+  enqueueContentHash(id)
 }

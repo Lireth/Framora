@@ -6,6 +6,7 @@ import {
   Copy,
   Folder,
   FolderPlus,
+  Files,
   Image,
   Images,
   Palette,
@@ -406,6 +407,7 @@ export function Sidebar(): React.JSX.Element {
     { key: 'stats', label: '资料库统计', icon: <BarChart3 size={15} /> },
     { key: 'map', label: '地点', icon: <MapPin size={15} /> },
     { key: 'duplicates', label: '疑似重复', icon: <Copy size={15} /> },
+    { key: 'exact', label: '精确重复', icon: <Files size={15} /> },
     { key: 'trash', label: '回收站', icon: <Trash2 size={15} />, count: stats.trash },
   ]
 

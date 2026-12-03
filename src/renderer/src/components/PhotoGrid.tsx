@@ -334,6 +334,7 @@ export function PhotoGrid(): React.JSX.Element {
   const { rows, rowIndexOfPhoto } = useMemo(() => {
     const groupable =
       scope !== 'duplicates' &&
+      scope !== 'exact' &&
       scope !== 'trash' &&
       scope !== 'map' &&
       (activeSort === 'taken' || activeSort === 'imported')

@@ -66,6 +66,7 @@ export type PhotoScope =
   | 'untagged'
   | 'smart'
   | 'duplicates'
+  | 'exact'
   | 'trash'
   | 'map'
 
@@ -244,6 +245,14 @@ export interface LibrarySummary {
   albums: AlbumInfo[]
   smartAlbums: SmartAlbumInfo[]
   stats: LibraryStats
+}
+
+/** 批量元数据补丁（FEAT-26）：字段缺省表示不修改；null 表示清空 */
+export interface BatchMetaPatch {
+  title?: string | null
+  description?: string | null
+  /** 拍摄时间（毫秒）；null 表示清除（时间线回落到导入时间） */
+  takenAt?: number | null
 }
 
 /** 库内格式转换结果（O14）：转换产物留在源目录，源文件转换后移入回收站 */
@@ -510,6 +519,7 @@ export const IPC_CHANNELS = [
   'photos:setTags',
   'photos:batchTags',
   'photos:batchRate',
+  'photos:batchMeta',
   'photos:batchAlbum',
   'photos:batchRename',
   'photos:convert',

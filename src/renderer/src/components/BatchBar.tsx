@@ -1,5 +1,5 @@
 import React, { useState } from 'react'
-import { ArchiveRestore, Columns2, Download, Images, Pencil, Repeat, Star, Tag, Trash2, X } from 'lucide-react'
+import { ArchiveRestore, Columns2, Download, FileText, Images, Pencil, Repeat, Star, Tag, Trash2, X } from 'lucide-react'
 import { useStore } from '../store'
 import { api } from '../lib/api'
 import {
@@ -12,6 +12,7 @@ import {
 import { ConfirmDialog, InputDialog, type MenuItem } from './ui'
 import { useContextMenu } from './useContextMenu'
 import { TagPicker } from './TagPicker'
+import { BatchMetaDialog } from './BatchMetaDialog'
 
 export function BatchBar(): React.JSX.Element {
   const selection = useStore((s) => s.selection)
@@ -26,6 +27,7 @@ export function BatchBar(): React.JSX.Element {
 
   const [tagPicker, setTagPicker] = useState(false)
   const [renameOpen, setRenameOpen] = useState(false)
+  const [metaOpen, setMetaOpen] = useState(false)
   const { open: openMenu, element: menuElement } = useContextMenu()
   const ids = [...selection]
 
@@ -91,6 +93,11 @@ export function BatchBar(): React.JSX.Element {
                 <BarBtn icon={<Tag size={14} />} label="添加标签" onClick={() => setTagPicker(!tagPicker)} />
                 <BarBtn icon={<Images size={14} />} label="加入相册" onClick={openAlbumMenu} />
                 <BarBtn icon={<Pencil size={14} />} label="批量重命名" onClick={() => setRenameOpen(true)} />
+                <BarBtn
+                  icon={<FileText size={14} />}
+                  label="批量编辑标题 / 描述 / 拍摄日期"
+                  onClick={() => setMetaOpen(true)}
+                />
                 <BarBtn icon={<Download size={14} />} label="批量导出" onClick={() => openExport(ids)} />
                 {ids.length === 2 && (
                   <BarBtn
@@ -145,6 +152,7 @@ export function BatchBar(): React.JSX.Element {
             .catch(() => useStore.getState().toast('error', '批量重命名失败'))
         }}
       />
+      <BatchMetaDialog open={metaOpen} ids={ids} onClose={() => setMetaOpen(false)} />
     </>
   )
 }

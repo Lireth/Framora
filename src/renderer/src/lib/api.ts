@@ -2,6 +2,7 @@ import type {
   AlbumInfo,
   AppInfo,
   BackupInfo,
+  BatchMetaPatch,
   CleanupResult,
   ConvertResult,
   DeleteResult,
@@ -104,8 +105,11 @@ export const api = {
   performUndo: (): Promise<UndoEntry | null> => call('undo:perform'),
   /** 撤销栈全量列表（FEAT-24 历史展示，栈顶在前） */
   listUndo: (): Promise<UndoEntry[]> => call('undo:list'),
-  selectRedundant: (mode: 'best' | 'oldest'): Promise<{ ids: number[]; clusters: number }> =>
-    call('duplicates:selectRedundant', mode),
+  selectRedundant: (
+    mode: 'best' | 'oldest',
+    source: 'phash' | 'exact' = 'phash',
+  ): Promise<{ ids: number[]; clusters: number }> =>
+    call('duplicates:selectRedundant', mode, source),
   setPhashThreshold: (v: number): Promise<number> => call('duplicates:setThreshold', v),
 
   queryPhotos: (q: PhotoQuery): Promise<QueryResult> => call('photos:query', q),
@@ -145,6 +149,9 @@ export const api = {
     call('photos:batchTags', ids, add, remove),
   batchRate: (ids: number[], rating: number): Promise<void> =>
     call('photos:batchRate', ids, rating),
+  /** 批量编辑元数据（FEAT-26）：标题 / 描述 / 拍摄时间 */
+  batchMeta: (ids: number[], patch: BatchMetaPatch): Promise<{ updated: number }> =>
+    call('photos:batchMeta', ids, patch),
   batchAlbum: (ids: number[], albumId: number | null): Promise<void> =>
     call('photos:batchAlbum', ids, albumId),
   batchRename: (

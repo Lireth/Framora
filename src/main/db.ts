@@ -390,6 +390,15 @@ const MIGRATIONS: ((db: Database.Database) => void)[] = [
     addColumnIfMissing(db, 'photos', 'color_mean', 'INTEGER')
     addColumnIfMissing(db, 'photos', 'phash_x_checked', 'INTEGER NOT NULL DEFAULT 0')
   },
+  // v18: 精确重复检测（FEAT-25）——文件内容 SHA-256；与感知哈希互补：
+  //      内容相同必为精确重复，phash 负责相似变体。文件变化时置空等待重算
+  (db) => {
+    addColumnIfMissing(db, 'photos', 'content_hash', 'TEXT')
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_photos_content_hash
+        ON photos(content_hash) WHERE content_hash IS NOT NULL;
+    `)
+  },
 ]
 
 function migrate(): void {
@@ -1165,6 +1174,10 @@ export function updatePhotoFileFields(
   if (fields.mtime !== undefined) {
     sets.push('mtime = @mtime')
     params.mtime = fields.mtime
+  }
+  if (fields.size !== undefined || fields.mtime !== undefined) {
+    // 文件内容可能已变（FEAT-25）：内容哈希置空，由调用方重新入队补算
+    sets.push('content_hash = NULL')
   }
   if (fields.missing !== undefined) {
     sets.push('missing = @missing')
@@ -2077,20 +2090,18 @@ export async function duplicatePhotoIds(): Promise<number[]> {
   return (await duplicateClusters()).flat()
 }
 
-/** 按簇顺序查询疑似重复照片（支持分页） */
-export async function queryDuplicates(q: {
-  limit?: number
-  offset?: number
-}): Promise<QueryResult> {
-  const ids = await duplicatePhotoIds()
-  const limit = Math.min(q.limit ?? 50000, 100000)
-  const offset = Math.max(0, Math.floor(q.offset ?? 0))
+/**
+ * 按给定 id 顺序查询照片（簇顺序展示用，支持分页）。
+ * 分块 IN 查询 + 内存按 ids 顺序重排（OPT-44）：原先把整段 id 列表直接作为绑定
+ * 参数并用 CASE WHEN 内插排序，重复照片超过 SQLite 变量上限（32766）时默认调用
+ * 路径必抛「Too many parameter variables」，且数万分支的 SQL 文本达 MB 级反复解析。
+ */
+function queryByOrderedIds(ids: number[], limit?: number, offset?: number): QueryResult {
+  const take = Math.min(limit ?? 50000, 100000)
+  const from = Math.max(0, Math.floor(offset ?? 0))
   // id 来源于自身库，但入口仍按类型约束过滤非有限值（OPT-32），异常数据不会进入 SQL
-  const slice = ids.slice(offset, offset + limit).filter((id) => Number.isInteger(id) && id > 0)
+  const slice = ids.slice(from, from + take).filter((id) => Number.isInteger(id) && id > 0)
   if (!slice.length) return { items: [], total: ids.length }
-  // 分块 IN 查询 + 内存按 ids 顺序重排（OPT-44）：原先把整段 id 列表直接作为绑定
-  // 参数并用 CASE WHEN 内插排序，重复照片超过 SQLite 变量上限（32766）时默认调用
-  // 路径必抛「Too many parameter variables」，且数万分支的 SQL 文本达 MB 级反复解析
   const byId = new Map<number, PhotoLite>(
     chunkedIn(slice, (chunk, ph) =>
       stmt(`SELECT ${PHOTO_LITE_COLS} FROM photos p WHERE p.id IN (${ph})`).all(chunk) as PhotoLite[]
@@ -2101,6 +2112,88 @@ export async function queryDuplicates(q: {
     .map((id) => byId.get(id))
     .filter((p): p is PhotoLite => p !== undefined)
   return { items, total: ids.length }
+}
+
+/** 按簇顺序查询疑似重复照片（支持分页） */
+export async function queryDuplicates(q: {
+  limit?: number
+  offset?: number
+}): Promise<QueryResult> {
+  return queryByOrderedIds(await duplicatePhotoIds(), q.limit, q.offset)
+}
+
+/* ---------- 精确重复（FEAT-25：内容哈希） ---------- */
+
+/** 写入内容哈希（SHA-256 十六进制，统一小写） */
+export function setPhotoContentHash(id: number, hash: string): void {
+  stmt('UPDATE photos SET content_hash = ? WHERE id = ?').run(hash.toLowerCase(), id)
+}
+
+/** 内容哈希待补算/失效的行：入队清单（文件变化时由调用方置空后重新入队） */
+export function listPhotosForContentHash(): { id: number; path: string }[] {
+  return stmt(
+    `SELECT p.id, p.path FROM photos p
+     WHERE p.content_hash IS NULL AND p.missing = 0 AND p.deleted_at IS NULL AND ${VISIBLE_FOLDER_SQL}`,
+  ).all() as { id: number; path: string }[]
+}
+
+/**
+ * 精确重复簇（内容哈希相同，成员 ≥2）：仅可见、未缺失、未删除的照片。
+ * 子查询内按 id 排序，保证 group_concat 的顺序稳定（簇内顺序供逐张比对）。
+ */
+export function exactDuplicateClusters(): number[][] {
+  const rows = stmt(
+    `SELECT group_concat(id) AS ids FROM (
+       SELECT p.id AS id, p.content_hash AS h FROM photos p
+       WHERE p.content_hash IS NOT NULL AND p.missing = 0 AND p.deleted_at IS NULL
+         AND ${VISIBLE_FOLDER_SQL}
+       ORDER BY p.id
+     ) GROUP BY h HAVING COUNT(*) >= 2`,
+  ).all() as { ids: string }[]
+  return rows.map((r) => r.ids.split(',').map(Number))
+}
+
+/** 精确重复照片 id（按簇顺序排列） */
+export function exactDuplicatePhotoIds(): number[] {
+  return exactDuplicateClusters().flat()
+}
+
+/** 按簇顺序查询精确重复照片（支持分页） */
+export function queryExactDuplicates(q: { limit?: number; offset?: number }): QueryResult {
+  return queryByOrderedIds(exactDuplicatePhotoIds(), q.limit, q.offset)
+}
+
+/* ---------- 批量元数据（FEAT-26） ---------- */
+
+/**
+ * 批量写入标题 / 描述 / 拍摄时间（undefined = 不改该项）。
+ * 标题与描述参与检索文本：整批入脏队列后台重算；拍摄时间改动经 sort_ts
+ * 生成列自动跟随，时间线排序无需额外维护。
+ */
+export function batchUpdateMeta(
+  ids: number[],
+  patch: { title?: string | null; description?: string | null; takenAt?: number | null },
+): void {
+  if (!ids.length) return
+  const sets: string[] = []
+  const params: Record<string, unknown> = { ids: JSON.stringify(ids) }
+  if (patch.title !== undefined) {
+    sets.push('title = @title')
+    params.title = patch.title
+  }
+  if (patch.description !== undefined) {
+    sets.push('description = @description')
+    params.description = patch.description
+  }
+  if (patch.takenAt !== undefined) {
+    sets.push('taken_at = @takenAt')
+    params.takenAt = patch.takenAt
+  }
+  if (!sets.length) return
+  stmt(`UPDATE photos SET ${sets.join(', ')} WHERE id IN (SELECT value FROM json_each(@ids))`).run(
+    params,
+  )
+  if (patch.title !== undefined || patch.description !== undefined) recomputeSearchText(ids)
 }
 
 /** 统计分布（FEAT-08）：聚合查询，全部限定可见文件夹 + 未删除 */

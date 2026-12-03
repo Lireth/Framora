@@ -18,6 +18,7 @@ vi.mock('../src/main/db', () => ({
   listPhotoRowsByIds: (ids: number[]) =>
     ids.map((id) => rows.get(id)).filter((r) => r !== undefined),
   setThumbStatus: vi.fn(),
+  setPhotoContentHash: vi.fn(),
   updatePhotoFileFields: vi.fn(),
   updatePhotoMeta: vi.fn()
 }))

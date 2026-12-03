@@ -26,6 +26,7 @@ import { ensurePreview } from './previewService'
 import { enforceStorageBudgets } from './storage'
 import { initLogging, logError } from './log'
 import { bumpPhashGeneration, resumePhash } from './phash'
+import { bumpContentHashGeneration, resumeContentHash } from './contentHash'
 import { bumpExifMetaGeneration, resumeExifMetaBackfill } from './exifmeta'
 
 const isDev = !app.isPackaged
@@ -284,6 +285,8 @@ if (!gotLock) {
     }
     // 为缺少感知哈希的存量照片补算（相似检测）
     resumePhash()
+    // 为缺少内容哈希的存量照片补算（精确重复检测，FEAT-25）
+    resumeContentHash()
     // 为未解析过 GPS 的存量照片补算（地点视图；无 GPS 的照片标记后不再入队）
     resumeExifMetaBackfill()
     // 启动 5 秒后按预算收敛一次缓存，避免与缩略图续跑争抢磁盘；失败不阻塞应用
@@ -315,6 +318,7 @@ if (!gotLock) {
         // 代次递增：在途任务检测到变化即作废 DB 写入（与换库同款守卫）
         bumpThumbGeneration()
         bumpPhashGeneration()
+        bumpContentHashGeneration()
         bumpExifMetaGeneration()
         await stopAllWatchers()
       } finally {

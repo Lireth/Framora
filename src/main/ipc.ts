@@ -36,6 +36,7 @@ import {
   thumbsDir,
 } from './thumbs'
 import { bumpPhashGeneration } from './phash'
+import { bumpContentHashGeneration, clearContentHashQueue } from './contentHash'
 import { reconcileWatchers, startWatcher, stopAllWatchers, stopWatcher } from './watcher'
 import {
   cancelExport,
@@ -385,8 +386,10 @@ export function registerIpc(): void {
     // 库代次递增：旧库在途的缩略图/感知哈希任务检测到代次变化即作废写入（O3）
     bumpThumbGeneration()
     bumpPhashGeneration()
+    bumpContentHashGeneration()
     bumpExifMetaGeneration()
     clearExifMetaQueue()
+    clearContentHashQueue()
     void db.markPhashDirty()
     // 旧库的 watcher 与新库 id 不对应，全部停掉后按新库对账重建
     await stopAllWatchers()
@@ -409,8 +412,11 @@ export function registerIpc(): void {
   })
 
   /** 重复治理：每组保留一张（最佳=体积最大，其次最早；最早=导入时间最早），选中其余冗余项 */
-  handle('duplicates:selectRedundant', async (_e, mode: 'best' | 'oldest') => {
-    const clusters = await db.duplicateClusters()
+  handle(
+    'duplicates:selectRedundant',
+    async (_e, mode: 'best' | 'oldest', source: 'phash' | 'exact' = 'phash') => {
+      // exact：内容哈希相同的精确重复簇；phash：感知哈希相似簇
+      const clusters = source === 'exact' ? db.exactDuplicateClusters() : await db.duplicateClusters()
     // 一次分块 IN 批量取行 + 内存按 id 索引：替代逐簇 N+1 点查（万级重复照片曾达数千次点查）（OPT-43）
     const rows = db.listPhotoRowsByIds(clusters.flat())
     // 保留策略为纯逻辑（O6 抽取至 ipcLogic），此层只负责取数与组装
@@ -435,12 +441,16 @@ export function registerIpc(): void {
   // 地点视图数据源（FEAT-07）
   handle('photos:geo', () => db.listGeoPhotos())
 
-  handle('photos:query', (_e, q: PhotoQuery) =>
-    q.scope === 'duplicates' ? db.queryDuplicates(q) : db.queryPhotos(q),
-  )
-  handle('photos:queryIds', (_e, q: PhotoQuery) =>
-    q.scope === 'duplicates' ? db.duplicatePhotoIds() : db.queryPhotoIds(q),
-  )
+  handle('photos:query', (_e, q: PhotoQuery) => {
+    if (q.scope === 'duplicates') return db.queryDuplicates(q)
+    if (q.scope === 'exact') return db.queryExactDuplicates(q)
+    return db.queryPhotos(q)
+  })
+  handle('photos:queryIds', (_e, q: PhotoQuery) => {
+    if (q.scope === 'duplicates') return db.duplicatePhotoIds()
+    if (q.scope === 'exact') return db.exactDuplicatePhotoIds()
+    return db.queryPhotoIds(q)
+  })
   handle('photos:get', (_e, id: number) => db.getPhotoRecord(id))
 
   handle(
@@ -763,6 +773,31 @@ export function registerIpc(): void {
   })
   handle('photos:batchRate', (_e, ids: number[], rating: number) =>
     db.batchRate(ids, rating),
+  )
+  /**
+   * 批量编辑元数据（FEAT-26）：标题 / 描述 / 拍摄时间，未提供的字段不改。
+   * 字符串在 IPC 边界裁剪长度，时间戳钳制为有限整数（OPT-32 口径）。
+   */
+  handle(
+    'photos:batchMeta',
+    (
+      _e,
+      ids: number[],
+      patch: { title?: string | null; description?: string | null; takenAt?: number | null },
+    ) => {
+      const clean: { title?: string | null; description?: string | null; takenAt?: number | null } =
+        {}
+      if (typeof patch?.title === 'string') clean.title = patch.title.slice(0, 200)
+      else if (patch?.title === null) clean.title = null
+      if (typeof patch?.description === 'string') clean.description = patch.description.slice(0, 2000)
+      else if (patch?.description === null) clean.description = null
+      if (patch?.takenAt === null) clean.takenAt = null
+      else if (typeof patch?.takenAt === 'number' && Number.isFinite(patch.takenAt)) {
+        clean.takenAt = Math.round(patch.takenAt)
+      }
+      db.batchUpdateMeta(ids, clean)
+      return { updated: ids.length }
+    },
   )
   handle('photos:batchAlbum', (_e, ids: number[], albumId: number | null) =>
     db.batchAlbum(ids, albumId),

@@ -78,10 +78,13 @@ export async function importDroppedPaths(paths: string[]): Promise<void> {
 }
 
 /** 重复治理：按策略保留每组一张，选中其余冗余项（随后可批量删除） */
-export async function selectRedundantAction(mode: 'best' | 'oldest'): Promise<void> {
+export async function selectRedundantAction(
+  mode: 'best' | 'oldest',
+  source: 'phash' | 'exact' = 'phash'
+): Promise<void> {
   const s = useStore.getState()
   try {
-    const r = await api.selectRedundant(mode)
+    const r = await api.selectRedundant(mode, source)
     if (!r.ids.length) {
       s.toast('info', r.clusters ? '各组已只剩一张，无冗余可清理' : '没有发现重复照片')
       return

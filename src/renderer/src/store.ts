@@ -279,6 +279,7 @@ const VALID_SCOPES: PhotoScope[] = [
   'untagged',
   'smart',
   'duplicates',
+  'exact',
   'trash',
   'map',
 ]
@@ -695,8 +696,13 @@ export const useStore = create<AppState>((set, get) => ({
       if (photos.length) set({ activeId: photos[photos.length - 1].id })
     }
     const q = buildQuery(get())
-    // recent/trash/duplicates 的排序由主进程固定（dir 被忽略），反向查询取不到末张
-    if (q.scope === 'recent' || q.scope === 'trash' || q.scope === 'duplicates') {
+    // recent/trash/duplicates/exact 的排序由主进程固定（dir 被忽略），反向查询取不到末张
+    if (
+      q.scope === 'recent' ||
+      q.scope === 'trash' ||
+      q.scope === 'duplicates' ||
+      q.scope === 'exact'
+    ) {
       await fallback()
       return
     }

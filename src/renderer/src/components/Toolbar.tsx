@@ -34,6 +34,10 @@ function useScopeLabel(): string {
       return '缺失文件'
     case 'trash':
       return '回收站'
+    case 'duplicates':
+      return '疑似重复'
+    case 'exact':
+      return '精确重复'
     case 'folder':
       return folders.find((f) => f.id === scopeId)?.name ?? '文件夹'
     case 'album':
@@ -392,10 +396,10 @@ export function Toolbar(): React.JSX.Element {
         {filterOpen && <FilterPopover onClose={() => setFilterOpen(false)} />}
       </div>
 
-      {scope === 'duplicates' && (
+      {(scope === 'duplicates' || scope === 'exact') && (
         <div className="flex items-center overflow-hidden rounded-md border border-line">
           <button
-            onClick={() => void selectRedundantAction('best')}
+            onClick={() => void selectRedundantAction('best', scope === 'exact' ? 'exact' : 'phash')}
             title="每组保留体积最大（其次最早导入）的一张，选中其余冗余项"
             className="h-8 px-2.5 text-[12px] text-ink2 hover:bg-hover hover:text-ink"
           >
@@ -403,7 +407,9 @@ export function Toolbar(): React.JSX.Element {
           </button>
           <span className="h-5 w-px bg-line" />
           <button
-            onClick={() => void selectRedundantAction('oldest')}
+            onClick={() =>
+              void selectRedundantAction('oldest', scope === 'exact' ? 'exact' : 'phash')
+            }
             title="每组保留最早导入的一张，选中其余冗余项"
             className="h-8 px-2.5 text-[12px] text-ink2 hover:bg-hover hover:text-ink"
           >

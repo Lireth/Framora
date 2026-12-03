@@ -1160,3 +1160,80 @@ describe('相机/方向筛选与智能相册颜色（FEAT-20）', () => {
     expect(db.listSmartAlbums().find((a) => a.id === sa)?.color).toBeNull()
   })
 })
+
+describe('精确重复（FEAT-25）', () => {
+  it('内容哈希相同的可见照片聚为一簇（哈希大小写归一），缺失/已删行退出', () => {
+    const f1 = newFolder('C:\\pics')
+    const f2 = newFolder('C:\\pics2')
+    const a = seed(f1, 'a')
+    const b = seed(f1, 'b')
+    const c = seed(f2, 'c')
+    const d = seed(f1, 'd')
+    db.setPhotoContentHash(a, 'AA')
+    db.setPhotoContentHash(b, 'aa')
+    db.setPhotoContentHash(c, 'aa')
+    db.setPhotoContentHash(d, 'bb')
+    expect(db.exactDuplicateClusters()).toEqual([[a, b, c]])
+
+    // 缺失行退出；簇内只剩 2 张仍然成簇
+    db.updatePhotoFileFields(b, { missing: 1 })
+    expect(db.exactDuplicateClusters()).toEqual([[a, c]])
+    // 软删行退出；不足 2 张时不再出现在重复视图
+    db.softDeletePhotos([c])
+    expect(db.exactDuplicateClusters()).toEqual([])
+    // 还原后与缺失恢复：簇回到 3 张，且 id 顺序稳定
+    db.restorePhotos([c])
+    db.updatePhotoFileFields(b, { missing: 0 })
+    expect(db.exactDuplicatePhotoIds()).toEqual([a, b, c])
+  })
+
+  it('已移除资料库文件夹中的照片不参与精确重复', () => {
+    const f1 = newFolder('C:\\pics')
+    const f2 = newFolder('C:\\other')
+    const a = seed(f1, 'a')
+    const b = seed(f2, 'b')
+    db.setPhotoContentHash(a, 'aa')
+    db.setPhotoContentHash(b, 'aa')
+    expect(db.exactDuplicateClusters()).toEqual([[a, b]])
+    db.softRemoveFolder(f2)
+    expect(db.exactDuplicateClusters()).toEqual([])
+  })
+
+  it('文件字段变化会把内容哈希置空，等待重新入队补算', () => {
+    const f1 = newFolder('C:\\pics')
+    const a = seed(f1, 'a')
+    db.setPhotoContentHash(a, 'aa')
+    expect(db.listPhotosForContentHash()).toEqual([])
+    db.updatePhotoFileFields(a, { mtime: 123 })
+    expect(db.listPhotosForContentHash().map((r) => r.id)).toEqual([a])
+  })
+})
+
+describe('批量元数据（FEAT-26）', () => {
+  it('未提供的字段保持不变；标题/描述参与检索', () => {
+    const f1 = newFolder('C:\\pics')
+    const a = seed(f1, 'a')
+    const b = seed(f1, 'b')
+    db.batchUpdateMeta([a, b], { title: '统一标题', description: '批量备注' })
+    expect(db.getPhotoRecord(a)?.title).toBe('统一标题')
+    expect(db.queryPhotos({ scope: 'all', keyword: '统一标题' }).total).toBe(2)
+
+    // 只改描述：标题不得被清空
+    db.batchUpdateMeta([a], { description: '仅描述' })
+    const rec = db.getPhotoRecord(a)
+    expect(rec?.title).toBe('统一标题')
+    expect(rec?.description).toBe('仅描述')
+  })
+
+  it('拍摄时间写入驱动时间线排序，置空后回落导入时间', () => {
+    const f1 = newFolder('C:\\pics')
+    const a = seed(f1, 'a', { importedAt: 5000 })
+    const b = seed(f1, 'b', { importedAt: 2000 })
+    db.batchUpdateMeta([a], { takenAt: 1000 })
+    expect(db.queryPhotos({ scope: 'all', sort: 'taken', dir: 'asc' }).items[0].id).toBe(a)
+    db.batchUpdateMeta([a], { takenAt: 99_999 })
+    expect(db.queryPhotos({ scope: 'all', sort: 'taken', dir: 'asc' }).items[0].id).toBe(b)
+    db.batchUpdateMeta([a], { takenAt: null })
+    expect(db.getPhotoRecord(a)?.taken_at).toBeNull()
+  })
+})

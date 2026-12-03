@@ -306,3 +306,19 @@ describe('筛选模型（O9）', () => {
     expect(hasSmartQueryCondition(filtersToSmartQuery({ ...base(), minFocal: '50' }))).toBe(true)
   })
 })
+
+describe('相似照片视图（similar）', () => {
+  it('以基准照片 id 作为 scopeId 发起查询，并清空既有选择', () => {
+    apiMock.queryPhotos.mockResolvedValueOnce({ items: [], total: 0 })
+    useStore.setState({ selection: new Set([1]), anchorId: 1 })
+
+    useStore.getState().setScope('similar', 42)
+
+    expect(apiMock.queryPhotos).toHaveBeenCalledWith(
+      expect.objectContaining({ scope: 'similar', scopeId: 42 })
+    )
+    expect(useStore.getState().scope).toBe('similar')
+    expect(useStore.getState().selection.size).toBe(0)
+    expect(useStore.getState().anchorId).toBeNull()
+  })
+})

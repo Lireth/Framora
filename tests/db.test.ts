@@ -28,6 +28,7 @@ vi.mock('electron', () => ({
 }))
 
 import * as db from '../src/main/db'
+import { flopDhash, hamming64 } from '../src/main/phashCore'
 import { bumpThumbGeneration, enqueueThumb } from '../src/main/thumbs'
 // 隔离相似哈希管线：缩略图成功后不再触发真实 phash 读取，
 // 避免 Windows 下 afterEach 清理 userData 时拇指文件仍被句柄占用（EBUSY）
@@ -1570,5 +1571,51 @@ describe('拍摄参数筛选（镜头 / 焦距 / 光圈 / ISO）', () => {
     db.setPhotoCaptureMeta(a, { lens: 'RF85mm F1.2 L', focal: 85, aperture: 1.2, iso: 100 })
 
     expect(db.libraryDistribution().byLens).toEqual([{ name: 'RF85mm F1.2 L', count: 1 }])
+  })
+})
+
+describe('单张照片相似检索（similar）', () => {
+  it('按汉明距离升序返回近邻，排除自身与超阈值；querySimilar 数量与顺序一致', () => {
+    const f = newFolder('C:\\pics')
+    const base = seed(f, 'similar-base')
+    const near = seed(f, 'similar-near')
+    const mid = seed(f, 'similar-mid')
+    seed(f, 'similar-far')
+    db.setPhotoPhash(base, 0, 0)
+    db.setPhotoPhash(near, 1, 0) // 距离 1
+    db.setPhotoPhash(mid, 0b111, 0) // 距离 3
+    const farId = db.queryPhotos({ scope: 'all' }).items.find((p) => p.name === 'similar-far.jpg')!.id
+    db.setPhotoPhash(farId, 0xffffffff, 0xffffffff) // 距离 64 > 阈值
+
+    expect(db.similarPhotoIds(base)).toEqual([near, mid])
+    const r = db.querySimilar({ scopeId: base })
+    expect(r.total).toBe(2)
+    expect(r.items.map((p) => p.id)).toEqual([near, mid])
+    // 基准照片无哈希：返回空（不误报全库）
+    const noHash = seed(f, 'similar-nohash')
+    expect(db.similarPhotoIds(noHash)).toEqual([])
+  })
+
+  it('镜像照片（水平翻转哈希相同）同样命中；颜色差异过大的近邻被排除', () => {
+    const f = newFolder('C:\\pics')
+    const base = seed(f, 'mirror-base')
+    const baseLo = 0xf0f0f0f0
+    const baseHi = 0x0f0f0f0f
+    db.setPhotoPhash(base, baseLo, baseHi)
+    const flip = flopDhash(baseLo, baseHi)
+    expect(hamming64({ lo: baseLo, hi: baseHi }, flip)).toBeGreaterThan(6)
+
+    const mirror = seed(f, 'mirror')
+    db.setPhotoPhash(mirror, flip.lo, flip.hi)
+    expect(db.similarPhotoIds(base)).toContain(mirror)
+
+    // 颜色差过大：主哈希相同但（双方都有颜色均值时）按拆簇口径排除
+    const red = seed(f, 'color-red')
+    const green = seed(f, 'color-green')
+    db.setPhotoPhash(red, 0, 0)
+    db.setPhotoPhashExtra(red, 0, 0, 0xff0000)
+    db.setPhotoPhash(green, 0, 0)
+    db.setPhotoPhashExtra(green, 0, 0, 0x00ff00)
+    expect(db.similarPhotoIds(red)).not.toContain(green)
   })
 })

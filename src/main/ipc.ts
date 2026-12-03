@@ -512,11 +512,13 @@ export function registerIpc(): void {
   handle('photos:query', (_e, q: PhotoQuery) => {
     if (q.scope === 'duplicates') return db.queryDuplicates(q)
     if (q.scope === 'exact') return db.queryExactDuplicates(q)
+    if (q.scope === 'similar') return db.querySimilar(q)
     return db.queryPhotos(q)
   })
   handle('photos:queryIds', (_e, q: PhotoQuery) => {
     if (q.scope === 'duplicates') return db.duplicatePhotoIds()
     if (q.scope === 'exact') return db.exactDuplicatePhotoIds()
+    if (q.scope === 'similar') return db.similarPhotoIds(q.scopeId ?? 0)
     return db.queryPhotoIds(q)
   })
   handle('photos:get', (_e, id: number) => db.getPhotoRecord(id))

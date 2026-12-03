@@ -68,6 +68,15 @@ const Tile = React.memo(function Tile({
       label: selected ? '取消选择' : '选中',
       onClick: () => toggleSelect(p.id, { additive: true })
     },
+    // 单张相似检索：以当前照片哈希为基准，按汉明距离排序展示（视频/缺失/回收站不提供）
+    ...(!isVideo && !p.missing && scope !== 'trash'
+      ? [
+          {
+            label: '查找相似照片',
+            onClick: () => useStore.getState().setScope('similar', p.id)
+          }
+        ]
+      : []),
     { separator: true },
     ...(scope === 'trash'
       ? [
@@ -251,6 +260,7 @@ const Tile = React.memo(function Tile({
 
 function EmptyState(): React.JSX.Element {
   const folders = useStore((s) => s.folders)
+  const scope = useStore((s) => s.scope)
   const total = useStore((s) => s.total)
   const keyword = useStore((s) => s.keyword)
   const dateFrom = useStore((s) => s.dateFrom)
@@ -302,7 +312,11 @@ function EmptyState(): React.JSX.Element {
     <div className="flex h-full flex-col items-center justify-center gap-3 text-center text-ink3">
       <SearchX size={30} />
       <p className="text-[13px] text-ink2">
-        {keyword ? `没有匹配「${keyword}」的照片` : '当前筛选条件下没有照片'}
+        {scope === 'similar'
+          ? '没有找到相似照片（可放宽相似度阈值，或等待哈希补算完成后重试）'
+          : keyword
+            ? `没有匹配「${keyword}」的照片`
+            : '当前筛选条件下没有照片'}
       </p>
       {(keyword || hasFilter) && (
         <button
@@ -367,6 +381,7 @@ export function PhotoGrid(): React.JSX.Element {
     const groupable =
       scope !== 'duplicates' &&
       scope !== 'exact' &&
+      scope !== 'similar' &&
       scope !== 'trash' &&
       scope !== 'map' &&
       (activeSort === 'taken' || activeSort === 'imported')

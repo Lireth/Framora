@@ -310,6 +310,7 @@ const VALID_SCOPES: PhotoScope[] = [
   'smart',
   'duplicates',
   'exact',
+  'similar',
   'trash',
   'map',
 ]
@@ -488,7 +489,11 @@ export const useStore = create<AppState>((set, get) => ({
         }>
         const scope = VALID_SCOPES.includes(v.scope as PhotoScope) ? (v.scope as PhotoScope) : 'all'
         const needsId =
-          scope === 'folder' || scope === 'album' || scope === 'tag' || scope === 'smart'
+          scope === 'folder' ||
+          scope === 'album' ||
+          scope === 'tag' ||
+          scope === 'smart' ||
+          scope === 'similar'
         set({
           scope,
           scopeId: needsId && typeof v.scopeId === 'number' ? v.scopeId : undefined,
@@ -757,7 +762,8 @@ export const useStore = create<AppState>((set, get) => ({
       q.scope === 'recent' ||
       q.scope === 'trash' ||
       q.scope === 'duplicates' ||
-      q.scope === 'exact'
+      q.scope === 'exact' ||
+      q.scope === 'similar'
     ) {
       await fallback()
       return

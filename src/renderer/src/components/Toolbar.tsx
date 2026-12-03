@@ -42,6 +42,8 @@ function useScopeLabel(): string {
       return '疑似重复'
     case 'exact':
       return '精确重复'
+    case 'similar':
+      return '相似照片'
     case 'folder':
       return folders.find((f) => f.id === scopeId)?.name ?? '文件夹'
     case 'album':
@@ -118,6 +120,11 @@ function FilterPopover({ onClose }: { onClose: () => void }): React.JSX.Element 
         {scope === 'duplicates' && (
           <p className="text-[11px] leading-relaxed text-ink3">
             重复照片视图按簇排列，此面板的筛选不参与计算。
+          </p>
+        )}
+        {scope === 'similar' && (
+          <p className="text-[11px] leading-relaxed text-ink3">
+            相似照片视图按与基准照片的相似度排列，此面板的筛选不参与计算。
           </p>
         )}
         <div>

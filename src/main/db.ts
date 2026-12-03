@@ -3,6 +3,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { app, dialog } from 'electron'
 import { computePhashClusters } from './phashCluster'
+import { COLOR_SPLIT_T, colorMaxDiff, flopDhash, hamming64 } from './phashCore'
 import { pickKeeper, relocatedPath } from './ipcLogic'
 import { VIDEO_EXTS } from '@shared/formats'
 import { logError } from './log'
@@ -2199,9 +2200,40 @@ export function listPhashes(): { id: number; lo: number; hi: number; flo: number
   ).all() as { id: number; lo: number; hi: number; flo: number; fhi: number; cm: number }[]
 }
 
+/**
+ * 单张照片的相似近邻（按汉明距离升序）：
+ * 复用聚类同一距离语义——主哈希与水平翻转哈希取较小距离（镜像照片同样命中），
+ * 双方都有颜色均值且通道差超过拆簇阈值时排除（与增强聚类的颜色拆簇口径一致）。
+ * 返回 id 列表供网格按相似度顺序展示；无哈希（未补算）或不存在时返回空数组。
+ */
+export function similarPhotoIds(baseId: number, limit = 2000): number[] {
+  const rows = listPhashes()
+  const base = rows.find((r) => r.id === baseId)
+  if (!base) return []
+  const threshold = phashThreshold()
+  const basePoint = { lo: base.lo, hi: base.hi }
+  const baseFlip = flopDhash(base.lo, base.hi)
+  const scored: { id: number; d: number }[] = []
+  for (const r of rows) {
+    if (r.id === baseId) continue
+    const point = { lo: r.lo, hi: r.hi }
+    const d = Math.min(hamming64(point, basePoint), hamming64(point, baseFlip))
+    if (d > threshold) continue
+    if (base.cm > 0 && r.cm > 0 && colorMaxDiff(base.cm, r.cm) > COLOR_SPLIT_T) continue
+    scored.push({ id: r.id, d })
+  }
+  scored.sort((a, b) => a.d - b.d || a.id - b.id)
+  return scored.slice(0, limit).map((s) => s.id)
+}
+
+/** 相似照片视图：先按基准照片求近邻，再按相似度顺序分页取行 */
+export function querySimilar(q: { scopeId?: number; limit?: number; offset?: number }): QueryResult {
+  const ids = q.scopeId ? similarPhotoIds(q.scopeId) : []
+  return queryByOrderedIds(ids, q.limit, q.offset)
+}
+
 /** 聚类结果缓存（保留簇边界）：哈希/缺失/删除变化后置脏，下次查询在 worker 中重算 */
-let dupClustersCache: number[][] | null = null
-/** 置脏代次：计算期间再次置脏时，本次结果作废不缓存，下次查询重算 */
+let dupClustersCache: number[][] | null = null/** 置脏代次：计算期间再次置脏时，本次结果作废不缓存，下次查询重算 */
 let dupGen = 0
 let dupInflight: Promise<number[][]> | null = null
 

@@ -221,7 +221,7 @@ export interface PhashRowX {
 }
 
 /** 颜色拆簇阈值：任一通道差 ≤ 12 视为同色（纯色/低梯度图误判的主要校验手段） */
-const COLOR_SPLIT_T = 12
+export const COLOR_SPLIT_T = 12
 
 /** 翻转点编码位：photo id 为正行 id，最高位标签区分主哈希点 / 翻转哈希点 */
 const FLIP_TAG = 1 << 29

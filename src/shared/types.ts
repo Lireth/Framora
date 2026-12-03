@@ -69,6 +69,7 @@ export type PhotoScope =
   | 'smart'
   | 'duplicates'
   | 'exact'
+  | 'similar'
   | 'trash'
   | 'map'
 

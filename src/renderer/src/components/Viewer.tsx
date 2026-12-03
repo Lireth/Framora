@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   ChevronLeft,
   ChevronRight,
+  Film,
   FlipHorizontal2,
   Keyboard,
   Maximize,
@@ -18,6 +19,7 @@ import { photoIndexOf, useStore } from '../store'
 import { api } from '../lib/api'
 import { displayUrl, formatBytes } from '../lib/format'
 import { cn, IconButton } from './ui'
+import { isVideoExt } from '@shared/formats'
 import { DetailPanel } from './DetailPanel'
 import { Filmstrip } from './viewer/Filmstrip'
 import { EditPanel } from './viewer/EditPanel'
@@ -118,9 +120,10 @@ export function Viewer(): React.JSX.Element {
     }
   }
 
-  // 预取相邻原图（±2），翻页时即时呈现（读取 getState 快照，不订阅数组引用）
+  // 预取相邻原图（±2），翻页时即时呈现（读取 getState 快照，不订阅数组引用）。
+  // 视频不内嵌解码，跳过预取（media:// 也不对视频放行）
   useEffect(() => {
-    if (!photo) return
+    if (!photo || isVideoExt(photo.ext)) return
     const list = useStore.getState().photos
     const i = photoIndexOf(list, photo.id)
     for (const d of [-1, 1, -2, 2]) {
@@ -260,6 +263,7 @@ export function Viewer(): React.JSX.Element {
     )
   }
 
+  const isVideo = isVideoExt(photo.ext)
   const rotation = (photo.orientation || 0) + edit.rotateDelta
   // 色温/色调用 CSS 滤镜做方向性近似预览（保存时按精确通道增益写盘）
   const t = edit.temperature / 100
@@ -286,29 +290,34 @@ export function Viewer(): React.JSX.Element {
           {formatBytes(photo.size)}
         </span>
         <div className="flex-1" />
-        <IconButton
-          icon={<RotateCcw size={15} />}
-          label="向左旋转 90°"
-          onClick={() => setEdit({ ...edit, rotateDelta: edit.rotateDelta - 90 })}
-        />
-        <IconButton
-          icon={<RotateCw size={15} />}
-          label="向右旋转 90°"
-          onClick={() => setEdit({ ...edit, rotateDelta: edit.rotateDelta + 90 })}
-        />
-        <IconButton
-          icon={<FlipHorizontal2 size={15} />}
-          label="水平翻转"
-          active={edit.flipH}
-          onClick={() => setEdit({ ...edit, flipH: !edit.flipH })}
-        />
-        <span className="mx-1 h-5 w-px bg-white/15" />
-        <IconButton
-          icon={<Pencil size={15} />}
-          label="编辑"
-          active={editOpen}
-          onClick={() => setEditOpen(!editOpen)}
-        />
+        {/* 视频不内嵌编辑：隐藏旋转 / 翻转 / 编辑入口，仅保留信息、放映与关闭 */}
+        {!isVideo && (
+          <>
+            <IconButton
+              icon={<RotateCcw size={15} />}
+              label="向左旋转 90°"
+              onClick={() => setEdit({ ...edit, rotateDelta: edit.rotateDelta - 90 })}
+            />
+            <IconButton
+              icon={<RotateCw size={15} />}
+              label="向右旋转 90°"
+              onClick={() => setEdit({ ...edit, rotateDelta: edit.rotateDelta + 90 })}
+            />
+            <IconButton
+              icon={<FlipHorizontal2 size={15} />}
+              label="水平翻转"
+              active={edit.flipH}
+              onClick={() => setEdit({ ...edit, flipH: !edit.flipH })}
+            />
+            <span className="mx-1 h-5 w-px bg-white/15" />
+            <IconButton
+              icon={<Pencil size={15} />}
+              label="编辑"
+              active={editOpen}
+              onClick={() => setEditOpen(!editOpen)}
+            />
+          </>
+        )}
         <IconButton
           icon={<ChevronRight size={15} className={detailOpen ? 'rotate-180' : ''} />}
           label="信息面板"
@@ -342,6 +351,23 @@ export function Viewer(): React.JSX.Element {
         onPointerUp={onPointerUp}
         onDoubleClick={cropMode ? undefined : () => zoomTo(zoom === 1 ? 2.5 : 1 / zoom)}
       >
+        {isVideo ? (
+          /* 视频：查看器不内嵌解码（media:// 仅放行照片），提供系统播放器入口。
+             翻页/胶片条/地图等路径落到视频时也能给出明确去向 */
+          <div className="flex select-none flex-col items-center gap-3 text-white/75">
+            <Film size={46} />
+            <p className="max-w-[420px] truncate text-[13px]">{photo.name}</p>
+            <p className="text-[11.5px] text-white/45">
+              {photo.ext.toUpperCase()} 视频 · {formatBytes(photo.size)}
+            </p>
+            <button
+              onClick={() => void api.openPath(photo.id).catch(() => undefined)}
+              className="rounded-md border border-white/25 px-3 py-1.5 text-[12px] text-white/85 hover:bg-white/10"
+            >
+              用系统播放器打开
+            </button>
+          </div>
+        ) : (
         <img
           ref={imgRef}
           src={displayUrl(photo)}
@@ -366,6 +392,7 @@ export function Viewer(): React.JSX.Element {
             dragging ? 'cursor-grabbing' : 'cursor-grab'
           )}
         />
+        )}
       </div>
 
       {/* 裁剪选框与遮罩 */}

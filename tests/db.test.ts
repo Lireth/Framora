@@ -203,6 +203,27 @@ describe('缩略图管线（O13 真实集成）', () => {
     expect(existsSync(path.join(userData, 'thumbs', `${id}.webp`))).toBe(true)
   })
 
+  it('视频不进入 sharp 管线：直接标记就绪、不生成缩略图文件、不参与感知哈希', async () => {
+    const f = newFolder('C:\\pics')
+    const vid = path.join(userData, 'clip.mp4')
+    writeFileSync(vid, 'fake-video')
+    const id = db.insertPhoto({
+      folder_id: f,
+      path: vid,
+      name: 'clip.mp4',
+      ext: 'mp4',
+      size: 10,
+      mtime: 1,
+      imported_at: IMPORT_TS,
+    })
+    enqueueThumb(id)
+    await new Promise((r) => setTimeout(r, 100))
+
+    expect(db.getPhotoRow(id)?.thumb_status).toBe(1)
+    expect(existsSync(path.join(userData, 'thumbs', `${id}.webp`))).toBe(false)
+    expect(db.listPhashes().some((p) => p.id === id)).toBe(false)
+  })
+
   it('瞬时失败自动退避重试直至成功', async () => {
     const f = newFolder('C:\\pics')
     const id = await makePhoto(f, 'retry-1.jpg')
@@ -1460,5 +1481,34 @@ describe('资料库文件夹重新定位', () => {
     expect(db.relocateFolder(f, 'c:\\PICS').updated).toBe(0)
     expect(db.getPhotoRow(a)?.path).toBe('C:\\pics\\a.jpg')
     expect(db.listFolders().find((x) => x.id === f)?.path).toBe('C:\\pics')
+  })
+})
+
+describe('视频行不参与照片专属补算', () => {
+  it('感知哈希 / GPS / 内容哈希的待处理清单排除视频，照片不受影响', () => {
+    const f = newFolder('C:\\pics')
+    const img = db.insertPhoto({
+      folder_id: f,
+      path: 'C:\\pics\\a.jpg',
+      name: 'a.jpg',
+      ext: 'jpg',
+      size: 1,
+      mtime: 1,
+      imported_at: Date.now(),
+    })
+    const vid = db.insertPhoto({
+      folder_id: f,
+      path: 'C:\\pics\\b.mp4',
+      name: 'b.mp4',
+      ext: 'mp4',
+      size: 1,
+      mtime: 1,
+      imported_at: Date.now(),
+    })
+
+    expect(db.listPhotosForPhash().map((r) => r.id)).toEqual([img])
+    expect(db.listPhotoIdsForGps()).toEqual([img])
+    expect(db.listPhotosForContentHash().map((r) => r.id)).toEqual([img])
+    expect(vid).not.toBe(img)
   })
 })

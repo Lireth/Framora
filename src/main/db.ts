@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import { app, dialog } from 'electron'
 import { computePhashClusters } from './phashCluster'
 import { pickKeeper, relocatedPath } from './ipcLogic'
+import { VIDEO_EXTS } from '@shared/formats'
 import { logError } from './log'
 import type {
   AlbumInfo,
@@ -1105,6 +1106,10 @@ function chunkedIn<T>(ids: number[], run: (chunk: number[], ph: string) => T[]):
 /** 可见文件夹条件：已从资料库移除（软删除）的文件夹，其照片不参与任何常规视图/统计 */
 const VISIBLE_FOLDER_SQL = `p.folder_id IN (SELECT id FROM folders WHERE deleted_at IS NULL)`
 
+/** 视频行不参与 EXIF/GPS、感知哈希与内容哈希补算：当前构建无视频抽帧/解码能力，
+ *  且大文件逐字节哈希会显著放大导入期 I/O（清单在 @shared/formats 单一维护） */
+const VIDEO_EXT_SQL = VIDEO_EXTS.map((e) => `'${e}'`).join(', ')
+
 /** v8 迁移期的检索表达式（不含 deleted_at 过滤）：历史迁移不得引用后续迁移才有的列 */
 const SEARCH_TEXT_EXPR_V8 = `
   name || ' ' || IFNULL(title, '') || ' ' || IFNULL(description, '') || ' ' ||
@@ -2049,7 +2054,8 @@ export function setPhotoCamera(id: number, camera: string | null): void {
 export function listPhotoIdsForGps(): number[] {
   const rows = stmt(
     `SELECT p.id FROM photos p
-     WHERE p.gps_checked = 0 AND p.missing = 0 AND p.deleted_at IS NULL AND ${VISIBLE_FOLDER_SQL}`,
+     WHERE p.gps_checked = 0 AND p.missing = 0 AND p.deleted_at IS NULL
+       AND p.ext NOT IN (${VIDEO_EXT_SQL}) AND ${VISIBLE_FOLDER_SQL}`,
   ).all() as { id: number }[]
   return rows.map((r) => r.id)
 }
@@ -2094,7 +2100,8 @@ export function listPhotosForPhash(): {
 }[] {
   return stmt(
     `SELECT p.id, p.path, p.ext, p.thumb_status FROM photos p
-     WHERE (p.phash_lo IS NULL OR p.phash_x_checked = 0) AND p.missing = 0 AND p.deleted_at IS NULL AND ${VISIBLE_FOLDER_SQL}`,
+     WHERE (p.phash_lo IS NULL OR p.phash_x_checked = 0) AND p.missing = 0 AND p.deleted_at IS NULL
+       AND p.ext NOT IN (${VIDEO_EXT_SQL}) AND ${VISIBLE_FOLDER_SQL}`,
   ).all() as {
     id: number
     path: string
@@ -2209,11 +2216,12 @@ export function setPhotoContentHash(id: number, hash: string): void {
   stmt('UPDATE photos SET content_hash = ? WHERE id = ?').run(hash.toLowerCase(), id)
 }
 
-/** 内容哈希待补算/失效的行：入队清单（文件变化时由调用方置空后重新入队） */
+/** 内容哈希待补算/失效的行：入队清单（文件变化时由调用方置空后重新入队；视频不参与） */
 export function listPhotosForContentHash(): { id: number; path: string }[] {
   return stmt(
     `SELECT p.id, p.path FROM photos p
-     WHERE p.content_hash IS NULL AND p.missing = 0 AND p.deleted_at IS NULL AND ${VISIBLE_FOLDER_SQL}`,
+     WHERE p.content_hash IS NULL AND p.missing = 0 AND p.deleted_at IS NULL
+       AND p.ext NOT IN (${VIDEO_EXT_SQL}) AND ${VISIBLE_FOLDER_SQL}`,
   ).all() as { id: number; path: string }[]
 }
 

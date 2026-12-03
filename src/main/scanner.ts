@@ -22,12 +22,28 @@ import {
 import { enqueueThumb } from './thumbs'
 import { enqueueContentHash } from './contentHash'
 import { logError } from './log'
-import { IMAGE_EXT_SET, KNOWN_UNSUPPORTED_EXT_SET, normalizeExt } from '@shared/formats'
+import {
+  IMAGE_EXT_SET,
+  KNOWN_UNSUPPORTED_EXT_SET,
+  MEDIA_EXT_SET,
+  VIDEO_EXT_SET,
+  normalizeExt,
+} from '@shared/formats'
 import type { ExportEvent, ImportResult, ScanEvent, WatchEvent } from '@shared/types'
 
 /** 扩展名集合单一事实源见 @shared/formats；此处仅做完整路径 → 扩展名的解析判断 */
 export function isImagePath(p: string): boolean {
   return IMAGE_EXT_SET.has(normalizeExt(path.extname(p)))
+}
+
+/** 是否视频文件（与照片共用导入/监听/索引，但不参与缩略图与感知哈希） */
+export function isVideoPath(p: string): boolean {
+  return VIDEO_EXT_SET.has(normalizeExt(path.extname(p)))
+}
+
+/** 是否受支持的媒体文件（照片或视频）：导入、监听、拖放分流的统一判据 */
+export function isMediaPath(p: string): boolean {
+  return MEDIA_EXT_SET.has(normalizeExt(path.extname(p)))
 }
 
 export function broadcastScan(e: ScanEvent): void {
@@ -69,7 +85,7 @@ export async function splitImportPaths(paths: string[]): Promise<SplitPaths> {
     const key = path.resolve(p).toLowerCase()
     if (seen.has(key)) continue
     seen.add(key)
-    if (isImagePath(p)) {
+    if (isMediaPath(p)) {
       files.push(p)
       continue
     }
@@ -192,7 +208,7 @@ async function* walk(
     if (e.isDirectory()) {
       yield* walk(full, onKnownUnsupported, token, onSkippedLink)
     } else if (e.isFile()) {
-      if (isImagePath(full)) yield full
+      if (isMediaPath(full)) yield full
       else if (full.toLowerCase().endsWith(FRAMORA_OLD_SUFFIX)) await recoverFramoraOld(full)
       else if (KNOWN_UNSUPPORTED_EXT_SET.has(normalizeExt(path.extname(full)))) {
         onKnownUnsupported?.(full)

@@ -4,9 +4,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
 /** 被注册的通道名与 handler：electron mock 在 ipc.ts 调用 ipcMain.handle 时收集 */
-const { handled, handlers } = vi.hoisted(() => ({
+const { handled, handlers, openPathCalls } = vi.hoisted(() => ({
   handled: [] as string[],
   handlers: new Map<string, (event: unknown, ...args: any[]) => unknown>(),
+  openPathCalls: [] as string[],
 }))
 
 vi.mock('electron', () => ({
@@ -22,11 +23,17 @@ vi.mock('electron', () => ({
       handlers.set(channel, listener)
     },
   },
-  shell: {},
+  shell: {
+    openPath: async (p: string) => {
+      openPathCalls.push(p)
+      return ''
+    },
+  },
 }))
 
 vi.mock('../src/main/db', () => ({
   getSetting: () => null,
+  getPhotoRow: vi.fn(),
   listFolders: vi.fn(() => []),
   listPhotoRowsByIds: vi.fn(() => []),
   listPhotoRowsByFolder: vi.fn(() => []),
@@ -320,5 +327,58 @@ describe('library:relocateFolder（资料库重新定位）', () => {
 
     expect(r).toEqual({ updated: 0, scanned: { added: 0, updated: 0, missing: 0 } })
     expect(db.relocateFolder).not.toHaveBeenCalled()
+  })
+})
+
+describe('photos:openPath（用系统默认程序打开）', () => {
+  let root: string
+
+  beforeEach(() => {
+    handled.length = 0
+    handlers.clear()
+    vi.clearAllMocks()
+    openPathCalls.length = 0
+    registerIpc()
+    root = mkdtempSync(path.join(tmpdir(), 'framora-openpath-'))
+  })
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  function callOpenPath(id: number): Promise<unknown> {
+    const handler = handlers.get('photos:openPath')
+    expect(handler).toBeDefined()
+    return Promise.resolve(handler!({}, id))
+  }
+
+  it('视频/照片交给系统默认程序打开', async () => {
+    const file = path.join(root, 'clip.mp4')
+    writeFileSync(file, 'fake-video')
+    vi.mocked(db.getPhotoRow).mockReturnValue({ id: 5, path: file, missing: 0 } as never)
+
+    await callOpenPath(5)
+
+    expect(openPathCalls).toEqual([file])
+  })
+
+  it('行不存在 / 标记缺失 / 文件已丢失时报错且不调用打开', async () => {
+    vi.mocked(db.getPhotoRow).mockReturnValue(undefined as never)
+    await expect(callOpenPath(9)).rejects.toThrow('文件不存在或已丢失')
+
+    vi.mocked(db.getPhotoRow).mockReturnValue({
+      id: 9,
+      path: path.join(root, 'x.mp4'),
+      missing: 1,
+    } as never)
+    await expect(callOpenPath(9)).rejects.toThrow('文件不存在或已丢失')
+
+    vi.mocked(db.getPhotoRow).mockReturnValue({
+      id: 9,
+      path: path.join(root, 'nope.mp4'),
+      missing: 0,
+    } as never)
+    await expect(callOpenPath(9)).rejects.toThrow('文件已丢失')
+    expect(openPathCalls).toEqual([])
   })
 })

@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest'
-import { IMAGE_EXTS, KNOWN_UNSUPPORTED_EXTS, RAW_EXTS, isRawExt } from '@shared/formats'
+import {
+  IMAGE_EXTS,
+  KNOWN_UNSUPPORTED_EXTS,
+  MEDIA_EXTS,
+  RAW_EXTS,
+  isRawExt,
+  isVideoExt,
+} from '@shared/formats'
 import { SETTING_READ_KEYS, SETTING_WRITE_KEYS } from '@shared/types'
 import { formatBytes, formatCount, formatDate, formatDateTime, mediaUrl, thumbUrl } from '../src/renderer/src/lib/format'
 
@@ -28,6 +35,25 @@ describe('formatCount', () => {
   it('万级转换单位', () => {
     expect(formatCount(9999)).toBe('9999')
     expect(formatCount(30000)).toBe('3.0 万')
+  })
+})
+
+describe('媒体格式判据（视频纳入索引）', () => {
+  it('isVideoExt 识别常见视频扩展名（大小写 / 带点兼容）', () => {
+    for (const ext of ['mp4', 'MOV', '.mkv', 'WebM', 'm2ts']) {
+      expect(isVideoExt(ext)).toBe(true)
+    }
+    for (const ext of ['jpg', 'dng', 'heic', 'txt', '']) {
+      expect(isVideoExt(ext)).toBe(false)
+    }
+  })
+
+  it('MEDIA_EXTS 为照片与视频并集，且不含已知不支持的 HEIC、无重复项', () => {
+    expect(MEDIA_EXTS).toContain('jpg')
+    expect(MEDIA_EXTS).toContain('dng')
+    expect(MEDIA_EXTS).toContain('mp4')
+    expect(MEDIA_EXTS).not.toContain('heic')
+    expect(new Set(MEDIA_EXTS).size).toBe(MEDIA_EXTS.length)
   })
 })
 

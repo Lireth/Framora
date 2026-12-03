@@ -32,7 +32,9 @@ import {
   cancelScan,
   importFolder,
   isImagePath,
+  isMediaPath,
   isPathInsideRoot,
+  isVideoPath,
   parseThumbRequest,
   resolveRealPathInsideRoots,
   shouldAllowNavigation,
@@ -71,6 +73,22 @@ describe('isImagePath', () => {
     expect(isImagePath('C:\\pic\\notes.txt')).toBe(false)
     expect(isImagePath('C:\\pic\\archive.zip')).toBe(false)
     expect(isImagePath('C:\\pic\\noext')).toBe(false)
+  })
+})
+
+describe('视频媒体判据（finding-6）', () => {
+  it('isVideoPath 识别视频、排除照片与非媒体文件', () => {
+    expect(isVideoPath('C:\\pic\\clip.mp4')).toBe(true)
+    expect(isVideoPath('C:\\pic\\clip.MOV')).toBe(true)
+    expect(isVideoPath('C:\\pic\\a.jpg')).toBe(false)
+    expect(isVideoPath('C:\\pic\\notes.txt')).toBe(false)
+    expect(isImagePath('C:\\pic\\clip.mp4')).toBe(false)
+  })
+
+  it('isMediaPath 同时接受照片与视频', () => {
+    expect(isMediaPath('C:\\pic\\a.jpg')).toBe(true)
+    expect(isMediaPath('C:\\pic\\clip.mp4')).toBe(true)
+    expect(isMediaPath('C:\\pic\\notes.txt')).toBe(false)
   })
 })
 
@@ -288,6 +306,23 @@ describe('importFolder 已知不支持格式计数', () => {
     expect(inserted[0].ext).toBe('jpg')
   })
 
+  it('视频文件与照片一同入库（同一索引管线，不计入 unsupported）', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'framora-scan-video-'))
+    await sharp({ create: { width: 8, height: 8, channels: 3, background: '#fff' } })
+      .jpeg()
+      .toFile(path.join(dir, 'a.jpg'))
+    writeFileSync(path.join(dir, 'clip.MP4'), 'fake-video')
+
+    vi.mocked(insertPhotosBatch).mockImplementationOnce((rows) => rows.map((_, i) => 100 + i))
+    const r = await importFolder(dir)
+
+    expect(r.found).toBe(2)
+    expect(r.added).toBe(2)
+    expect(r.unsupported).toBe(0)
+    const inserted = vi.mocked(insertPhotosBatch).mock.calls[0][0]
+    expect(inserted.map((x) => x.ext).sort()).toEqual(['jpg', 'mp4'])
+  })
+
   it('已移除（软删除）的同路径文件夹在重新导入时复活，而不是新建重复根', async () => {
     const dir = mkdtempSync(path.join(tmpdir(), 'framora-scan-revive-'))
     await sharp({ create: { width: 8, height: 8, channels: 3, background: '#fff' } })
@@ -347,6 +382,13 @@ describe('splitImportPaths 导入路径分流', () => {
     expect(r.files).toHaveLength(2)
     expect(r.files).toContain('C:/pic/a.jpg')
     expect(r.files).toContain('C:/pic/b.PNG')
+    expect(r.dirs).toEqual([])
+    expect(r.skipped).toBe(0)
+  })
+
+  it('视频扩展名同样直接归入文件（不逐个 stat）', async () => {
+    const r = await splitImportPaths(['C:/pic/a.mp4', 'C:/pic/b.MOV'])
+    expect(r.files).toEqual(['C:/pic/a.mp4', 'C:/pic/b.MOV'])
     expect(r.dirs).toEqual([])
     expect(r.skipped).toBe(0)
   })

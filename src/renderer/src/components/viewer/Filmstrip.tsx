@@ -5,9 +5,11 @@
  */
 import React, { useEffect, useRef } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
+import { Film } from 'lucide-react'
 import { useStore } from '../../store'
 import { thumbUrl } from '../../lib/format'
 import { cn } from '../ui'
+import { isVideoExt } from '@shared/formats'
 import type { PhotoLite } from '@shared/types'
 
 const STRIP_ITEM = 56
@@ -45,7 +47,11 @@ const FilmstripTile = React.memo(function FilmstripTile({
         active ? 'ring-2 ring-[var(--c-accent)] opacity-100' : 'opacity-55 hover:opacity-95'
       )}
     >
-      {eff.status === 1 ? (
+      {isVideoExt(p.ext) ? (
+        <div className="grid h-full w-full place-items-center bg-white/10 text-white/70">
+          <Film size={18} />
+        </div>
+      ) : eff.status === 1 ? (
         <img
           src={thumbUrl({ id: p.id, thumb_ts: eff.ts })}
           alt=""

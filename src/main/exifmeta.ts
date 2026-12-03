@@ -6,6 +6,7 @@
  */
 import fs from 'node:fs'
 import exifr from 'exifr'
+import { isVideoExt } from '@shared/formats'
 import {
   getPhotoRow,
   listPhotoIdsForGps,
@@ -44,7 +45,7 @@ export function clearExifMetaQueue(): number {
 
 async function runBackfill(id: number, stale: () => boolean): Promise<void> {
   const row = getPhotoRow(id)
-  if (!row || row.missing) return
+  if (!row || row.missing || isVideoExt(row.ext)) return
   try {
     if (fs.existsSync(row.path)) {
       const d = await exifr.parse(row.path, {

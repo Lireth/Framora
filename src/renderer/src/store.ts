@@ -15,6 +15,7 @@ import type {
   UndoEntry,
 } from '@shared/types'
 import { UNDO_KIND_LABEL } from '@shared/types'
+import { isVideoExt } from '@shared/formats'
 
 export interface Toast {
   id: number
@@ -646,7 +647,18 @@ export const useStore = create<AppState>((set, get) => ({
 
   clearSelection: () => set({ selection: new Set(), anchorId: null }),
 
-  openViewer: (id) => set({ activeId: id, viewerOpen: true }),
+  /** 打开查看器；视频不内嵌播放，改交系统播放器（双击 / 键盘 / 地图等入口统一走这里） */
+  openViewer: (id) => {
+    const list = get().photos
+    const i = photoIndexOf(list, id)
+    if (i >= 0 && isVideoExt(list[i].ext)) {
+      void api
+        .openPath(id)
+        .catch(() => get().toast('error', '无法打开视频（文件可能已丢失或被占用）'))
+      return
+    }
+    set({ activeId: id, viewerOpen: true })
+  },
 
   closeViewer: () =>
     set({ viewerOpen: false, activeId: get().activeId, slideshowOn: false, slideshowPaused: false }),

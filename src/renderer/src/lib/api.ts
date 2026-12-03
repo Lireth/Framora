@@ -145,6 +145,8 @@ export const api = {
     call('photos:revert', id, backupName),
   listBackups: (id: number): Promise<BackupInfo[]> => call('photos:listBackups', id),
   openInExplorer: (id: number): Promise<void> => call('photos:openInExplorer', id),
+  /** 用系统默认程序打开（视频播放等外部打开入口） */
+  openPath: (id: number): Promise<void> => call('photos:openPath', id),
   openInMap: (lat: number, lon: number): Promise<void> => call('photos:openInMap', lat, lon),
   regenerateThumb: (id: number): Promise<void> => call('photos:regenerateThumb', id),
   rebuildThumbs: (): Promise<void> => call('thumbs:rebuildAll'),

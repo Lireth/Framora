@@ -541,6 +541,7 @@ export const IPC_CHANNELS = [
   'photos:revert',
   'photos:listBackups',
   'photos:openInExplorer',
+  'photos:openPath',
   'photos:openInMap',
   'photos:regenerateThumb',
   'photos:setTags',

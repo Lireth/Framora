@@ -7,6 +7,7 @@
  */
 import { createHash } from 'node:crypto'
 import fs from 'node:fs'
+import { isVideoExt } from '@shared/formats'
 import { getPhotoRow, listPhotosForContentHash, setPhotoContentHash } from './db'
 import { logError } from './log'
 import { createTaskQueue } from './taskQueue'
@@ -27,7 +28,8 @@ const queue = createTaskQueue({
 
 async function computeHash(id: number, stale: () => boolean): Promise<void> {
   const row = getPhotoRow(id)
-  if (!row || row.missing) return
+  // 视频不参与内容哈希：大文件逐字节读取会放大导入期 I/O（精确重复视图仅覆盖照片）
+  if (!row || row.missing || isVideoExt(row.ext)) return
   if (!fs.existsSync(row.path)) return
   const hash = await sha256File(row.path)
   // 库代次已变（换库）：旧行的哈希属于错位行，不写入

@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
-import { AlertTriangle, Check, FolderPlus, ImageOff, SearchX } from 'lucide-react'
+import { AlertTriangle, Check, Film, FolderPlus, ImageOff, SearchX } from 'lucide-react'
 import { emptyFilters, useStore } from '../store'
 import { thumbUrl } from '../lib/format'
 import { cn, type MenuItem } from './ui'
@@ -8,6 +8,7 @@ import { useContextMenu } from './useContextMenu'
 import { api } from '../lib/api'
 import { importFolderAction, restorePhotosAction } from '../lib/actions'
 import { TagPicker } from './TagPicker'
+import { isVideoExt } from '@shared/formats'
 import type { PhotoLite } from '@shared/types'
 
 const TILE_PX = { s: 128, m: 172, l: 228 } as const
@@ -48,14 +49,21 @@ const Tile = React.memo(function Tile({
   const [tagPickerOpen, setTagPickerOpen] = useState(false)
   const thumbOv = useStore((s) => s.thumbStatus.get(p.id))
   const eff = thumbOv ?? { status: p.thumb_status, ts: p.thumb_ts }
+  const isVideo = isVideoExt(p.ext)
 
   // 重新生成成功（事件切片 ts 变化）后重置本地 img 加载失败标记，换新缓存戳重载
   useEffect(() => {
     setImgFailed(false)
   }, [eff.ts])
 
+  const openExternally = (): void => {
+    api.openPath(p.id).catch(() => useStore.getState().toast('error', '无法打开视频'))
+  }
+
   const menuItems: MenuItem[] = [
-    { label: '打开查看器', onClick: () => openViewer(p.id) },
+    isVideo
+      ? { label: '用系统播放器打开', onClick: openExternally }
+      : { label: '打开查看器', onClick: () => openViewer(p.id) },
     {
       label: selected ? '取消选择' : '选中',
       onClick: () => toggleSelect(p.id, { additive: true })
@@ -158,7 +166,7 @@ const Tile = React.memo(function Tile({
       onClick={(e) =>
         toggleSelect(p.id, { additive: e.ctrlKey || e.metaKey, range: e.shiftKey })
       }
-      onDoubleClick={() => openViewer(p.id)}
+      onDoubleClick={() => (isVideo ? openExternally() : openViewer(p.id))}
       onContextMenu={(e) => {
         e.preventDefault()
         if (!selected) toggleSelect(p.id)
@@ -170,6 +178,12 @@ const Tile = React.memo(function Tile({
         <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 text-ink3">
           <ImageOff size={22} />
           <span className="text-[10px]">文件缺失</span>
+        </div>
+      ) : isVideo ? (
+        /* 视频无抽帧依赖：以占位图标 + 格式角标展示，双击/菜单交给系统播放器 */
+        <div className="flex h-full w-full flex-col items-center justify-center gap-1.5 bg-black/35 text-ink3">
+          <Film size={22} />
+          <span className="text-[10px]">{p.ext.toUpperCase()} 视频</span>
         </div>
       ) : eff.status === 0 ? (
         <div className="thumb-skeleton h-full w-full" />

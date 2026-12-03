@@ -17,7 +17,7 @@ import {
 } from './db'
 import { enqueuePhash } from './phash'
 import { logError } from './log'
-import { isRawExt } from '@shared/formats'
+import { isRawExt, isVideoExt } from '@shared/formats'
 import { extractRawPreviewPair, readQuickExif, type ExifQuick } from './rawPreview'
 import { IO_CONCURRENCY, mapLimited } from './disk'
 import { createTaskQueue } from './taskQueue'
@@ -264,6 +264,13 @@ export function clearThumbQueue(): number {
 async function runThumb(id: number, stale: () => boolean): Promise<void> {
   const row = getPhotoRow(id)
   if (!row || row.missing) return
+  // 视频无可用缩略图源（当前构建未引入抽帧依赖）：直接标记就绪，网格以占位图标展示。
+  // 不进入 sharp 管线，也不触发感知哈希（视频不参与相似检测）。
+  if (isVideoExt(row.ext)) {
+    setThumbStatus(id, 1)
+    emit(id, 'ok')
+    return
+  }
   try {
     if (!fs.existsSync(row.path)) throw new Error('file missing')
     let input: string | Uint8Array = row.path

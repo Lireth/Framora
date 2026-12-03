@@ -332,9 +332,9 @@ export default function App(): React.JSX.Element {
         <div className="pointer-events-none fixed inset-0 z-[60] flex items-center justify-center bg-black/45 backdrop-blur-[2px] animate-fadeIn">
           <div className="flex flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-[var(--c-accent)] bg-raised px-12 py-9 text-center shadow-2xl">
             <ImagePlus size={34} className="text-accent" />
-            <p className="text-sm font-medium">松开以导入照片</p>
+            <p className="text-sm font-medium">松开以导入照片 / 视频</p>
             <p className="max-w-[320px] text-[12px] leading-5 text-ink3">
-              文件夹将加入资料库并自动扫描；照片自动分流
+              文件夹将加入资料库并自动扫描；照片与视频自动分流
             </p>
           </div>
         </div>

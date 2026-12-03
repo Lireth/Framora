@@ -18,7 +18,7 @@ import {
   sanitizeAdjustments,
   selectRedundantRows,
 } from './ipcLogic'
-import { IMAGE_EXTS, formatBytes, formatDateTime } from '@shared/formats'
+import { MEDIA_EXTS, formatBytes, formatDateTime } from '@shared/formats'
 import {
   broadcastExport,
   broadcastLibraryChanged,
@@ -173,7 +173,7 @@ export function registerIpc(): void {
   /* ---------- dialogs ---------- */
   handle('dialog:pickFolder', async (e) => {
     const r = await showOpenDialogFor(e, {
-      title: '选择包含照片的文件夹',
+      title: '选择包含照片 / 视频的文件夹',
       properties: ['openDirectory', 'createDirectory'],
     })
     return r.canceled ? null : r.filePaths[0]
@@ -191,7 +191,7 @@ export function registerIpc(): void {
     const r = await showOpenDialogFor(e, {
       title: '选择要导入的照片',
       properties: ['openFile', 'multiSelections'],
-      filters: [{ name: '图片', extensions: [...IMAGE_EXTS] }],
+      filters: [{ name: '照片 / 视频', extensions: [...MEDIA_EXTS] }],
     })
     return r.canceled ? null : r.filePaths
   })
@@ -713,6 +713,15 @@ export function registerIpc(): void {
     const row = db.getPhotoRow(id)
     if (!row) return
     shell.showItemInFolder(row.path)
+  })
+
+  /** 用系统默认程序打开媒体文件：视频不内嵌播放，双击/「用系统播放器打开」走此入口 */
+  handle('photos:openPath', async (_e, id: number) => {
+    const row = db.getPhotoRow(id)
+    if (!row || row.missing) throw new Error('文件不存在或已丢失')
+    if (!fs.existsSync(row.path)) throw new Error('文件已丢失')
+    const err = await shell.openPath(row.path)
+    if (err) throw new Error(err)
   })
 
   // 在系统浏览器打开 OpenStreetMap 定位照片拍摄地点：渲染层只传坐标数值，

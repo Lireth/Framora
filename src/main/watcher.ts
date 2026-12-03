@@ -1,6 +1,6 @@
 import chokidar, { type FSWatcher } from 'chokidar'
 import { listFolders } from './db'
-import { isImagePath, trackChangedFile, trackDeletedFile, trackNewFile } from './scanner'
+import { isMediaPath, trackChangedFile, trackDeletedFile, trackNewFile } from './scanner'
 import { logError } from './log'
 
 const watchers = new Map<number, FSWatcher>()
@@ -37,16 +37,16 @@ export async function startWatcher(folderId: number, root: string): Promise<void
       pollInterval: 120
     }
   })
-  const isImage = isImagePath
+  const isMedia = isMediaPath
   watcher
     .on('add', (p) => {
-      if (isImage(p)) void trackNewFile(folderId, p)
+      if (isMedia(p)) void trackNewFile(folderId, p)
     })
     .on('change', (p) => {
-      if (isImage(p)) trackChangedFile(folderId, p)
+      if (isMedia(p)) trackChangedFile(folderId, p)
     })
     .on('unlink', (p) => {
-      if (isImage(p)) trackDeletedFile(folderId, p)
+      if (isMedia(p)) trackDeletedFile(folderId, p)
     })
     .on('error', (err) => {
       logError('watcher', err)

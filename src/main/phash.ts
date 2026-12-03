@@ -1,6 +1,6 @@
 import fs from 'node:fs'
 import sharp from 'sharp'
-import { isRawExt } from '@shared/formats'
+import { isRawExt, isVideoExt } from '@shared/formats'
 import {
   getPhotoRow,
   listPhotosForPhash,
@@ -36,7 +36,7 @@ export function enqueuePhash(id: number): void {
  */
 async function computePhash(id: number, stale: () => boolean): Promise<void> {
   const row = getPhotoRow(id)
-  if (!row || row.missing) return
+  if (!row || row.missing || isVideoExt(row.ext)) return
   const thumb = thumbPath(id)
   const source = fs.existsSync(thumb) ? thumb : row.path
   if (!fs.existsSync(source)) return

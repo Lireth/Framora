@@ -23,6 +23,28 @@ export const IMAGE_EXTS = [
 ] as const
 
 /**
+ * 支持的视频扩展名（不含点）：与照片同样纳入索引、检索与相册体系，
+ * 因当前构建未引入抽帧依赖，网格以占位图标展示，双击交给系统播放器。
+ */
+export const VIDEO_EXTS = [
+  'mp4',
+  'mov',
+  'm4v',
+  'avi',
+  'mkv',
+  'wmv',
+  'webm',
+  'mts',
+  'm2ts',
+  '3gp',
+  'mpg',
+  'mpeg'
+] as const
+
+/** 导入/监听支持的媒体扩展名：照片 + 视频（媒体协议仍只放行照片，视频不内嵌播放） */
+export const MEDIA_EXTS = [...IMAGE_EXTS, ...VIDEO_EXTS] as const
+
+/**
  * 已识别、但当前构建无法解码的照片格式：
  * 实测 sharp 0.33.5 Windows 预编译产物（libvips 8.15.3 + libheif 1.18.2）可解析 HEIF
  * 容器，但未捆绑 HEVC 解码插件（libvips-42.dll 中无 libde265 符号），对 hvc1 条目
@@ -33,6 +55,11 @@ export const IMAGE_EXTS = [
 export const KNOWN_UNSUPPORTED_EXTS = ['heic', 'heif'] as const
 
 export const IMAGE_EXT_SET: ReadonlySet<string> = new Set(IMAGE_EXTS)
+
+/** 视频扩展名集合（与照片区分：不生成缩略图/感知哈希，按占位图标展示） */
+export const VIDEO_EXT_SET: ReadonlySet<string> = new Set(VIDEO_EXTS)
+
+export const MEDIA_EXT_SET: ReadonlySet<string> = new Set(MEDIA_EXTS)
 
 export const KNOWN_UNSUPPORTED_EXT_SET: ReadonlySet<string> = new Set(KNOWN_UNSUPPORTED_EXTS)
 
@@ -46,6 +73,11 @@ export function normalizeExt(ext: string): string {
 /** 是否 RAW 格式（按已提取的扩展名判断，兼容带点/大小写输入） */
 export function isRawExt(ext: string): boolean {
   return RAW_EXT_SET.has(normalizeExt(ext))
+}
+
+/** 是否视频格式（按已提取的扩展名判断，兼容带点/大小写输入） */
+export function isVideoExt(ext: string): boolean {
+  return VIDEO_EXT_SET.has(normalizeExt(ext))
 }
 
 /** 排序键 → 展示名的单一事实源（工具栏筛选/智能相册编辑器/排序标签共用） */

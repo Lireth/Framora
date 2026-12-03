@@ -286,4 +286,23 @@ describe('筛选模型（O9）', () => {
     ).toBe(true)
     expect(hasSmartQueryCondition(filtersToSmartQuery(base()))).toBe(false)
   })
+
+  it('拍摄参数条件映射为数值并参与有效条件判定（v20）', () => {
+    const q = filtersToSmartQuery({
+      ...base(),
+      lens: 'RF85mm F1.2 L',
+      minFocal: '70',
+      maxFocal: '100',
+      maxAperture: '2.8',
+      maxIso: '400'
+    })
+    expect(q.lens).toBe('RF85mm F1.2 L')
+    expect(q.minFocal).toBe(70)
+    expect(q.maxFocal).toBe(100)
+    expect(q.maxAperture).toBe(2.8)
+    expect(q.maxIso).toBe(400)
+    expect(hasSmartQueryCondition(q)).toBe(true)
+    // 仅焦距条件同样算有效条件
+    expect(hasSmartQueryCondition(filtersToSmartQuery({ ...base(), minFocal: '50' }))).toBe(true)
+  })
 })

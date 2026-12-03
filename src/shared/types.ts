@@ -91,6 +91,16 @@ export interface PhotoQuery {
   camera?: string
   /** 按方向筛选（FEAT-20：显示宽高，已按 EXIF 方向换算） */
   orientation?: 'landscape' | 'portrait'
+  /** 镜头精确筛选（LensModel，来自统计分布 TOP-N） */
+  lens?: string
+  /** 焦距范围（mm，含端点） */
+  minFocal?: number
+  maxFocal?: number
+  /** 光圈范围（f 值，含端点；数字越小光圈越大） */
+  minAperture?: number
+  maxAperture?: number
+  /** ISO 上限（含） */
+  maxIso?: number
   sort?: 'taken' | 'imported' | 'name' | 'rating' | 'size'
   dir?: 'asc' | 'desc'
   limit?: number
@@ -196,6 +206,16 @@ export interface SmartAlbumQuery {
   camera?: string
   /** 按方向筛选（FEAT-20） */
   orientation?: 'landscape' | 'portrait'
+  /** 镜头精确筛选 */
+  lens?: string
+  /** 焦距范围（mm，含端点） */
+  minFocal?: number
+  maxFocal?: number
+  /** 光圈范围（f 值，含端点） */
+  minAperture?: number
+  maxAperture?: number
+  /** ISO 上限（含） */
+  maxIso?: number
   /** 保存时固定排序；缺省则沿用工具栏当前排序 */
   sort?: 'taken' | 'imported' | 'name' | 'rating' | 'size'
   dir?: 'asc' | 'desc'
@@ -221,6 +241,8 @@ export interface LibraryDistribution {
   topTags: { name: string; count: number }[]
   /** 相机 TOP-N（Make + Model，未解析到的照片不计入） */
   byCamera: { name: string; count: number }[]
+  /** 镜头 TOP-N（LensModel，未解析到的照片不计入） */
+  byLens: { name: string; count: number }[]
 }
 
 export interface MetaPair {

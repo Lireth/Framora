@@ -9,10 +9,12 @@ import exifr from 'exifr'
 import { isVideoExt } from '@shared/formats'
 import {
   getPhotoRow,
-  listPhotoIdsForGps,
+  listPhotoIdsForExifBackfill,
+  markCaptureChecked,
   markGpsChecked,
   markGpsFailed,
   setPhotoCamera,
+  setPhotoCaptureMeta,
   setPhotoGps,
 } from './db'
 import { logError } from './log'
@@ -72,6 +74,33 @@ async function runBackfill(id: number, stale: () => boolean): Promise<void> {
         .join(' ')
         .trim()
       if (camera) setPhotoCamera(id, camera)
+      // 拍摄参数（v20）：与 readQuickExif 同一字段与范围口径
+      const lens = [d?.LensModel, d?.LensMake].find(
+        (x): x is string => typeof x === 'string' && x.trim().length > 0,
+      )
+      const focal = d?.FocalLength
+      const aperture = d?.FNumber
+      const iso = d?.ISO
+      setPhotoCaptureMeta(id, {
+        lens: lens ? lens.trim() : null,
+        focal:
+          typeof focal === 'number' && Number.isFinite(focal) && focal > 0 && focal <= 5000
+            ? focal
+            : null,
+        aperture:
+          typeof aperture === 'number' &&
+          Number.isFinite(aperture) &&
+          aperture >= 0.5 &&
+          aperture <= 128
+            ? aperture
+            : null,
+        iso:
+          typeof iso === 'number' && Number.isFinite(iso) && iso > 0 && iso <= 10_000_000
+            ? Math.round(iso)
+            : null,
+      })
+      if (stale()) return
+      markCaptureChecked(id)
     }
     // 无论是否解析出坐标都标记已检查：无 GPS 的照片不再重复入队
     if (stale()) return
@@ -90,7 +119,7 @@ async function runBackfill(id: number, stale: () => boolean): Promise<void> {
   }
 }
 
-/** 启动续跑：为未解析过 GPS 的存量照片补算 */
+/** 启动续跑：为未解析过 GPS / 拍摄参数的存量照片补算 */
 export function resumeExifMetaBackfill(): void {
-  for (const id of listPhotoIdsForGps()) enqueueGpsBackfill(id)
+  for (const id of listPhotoIdsForExifBackfill()) enqueueGpsBackfill(id)
 }

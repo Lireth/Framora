@@ -1507,8 +1507,68 @@ describe('视频行不参与照片专属补算', () => {
     })
 
     expect(db.listPhotosForPhash().map((r) => r.id)).toEqual([img])
-    expect(db.listPhotoIdsForGps()).toEqual([img])
+    expect(db.listPhotoIdsForExifBackfill()).toEqual([img])
     expect(db.listPhotosForContentHash().map((r) => r.id)).toEqual([img])
     expect(vid).not.toBe(img)
+  })
+})
+
+describe('拍摄参数筛选（镜头 / 焦距 / 光圈 / ISO）', () => {
+  it('镜头精确匹配与焦距/光圈/ISO 范围筛选；无 EXIF 的行不参与范围条件', () => {
+    const f = newFolder('C:\\pics')
+    const a = seed(f, 'a')
+    const b = seed(f, 'b')
+    const c = seed(f, 'c')
+    db.setPhotoCaptureMeta(a, { lens: 'RF85mm F1.2 L', focal: 85, aperture: 1.2, iso: 100 })
+    db.setPhotoCaptureMeta(b, { lens: 'RF24-70mm F2.8 L', focal: 50, aperture: 2.8, iso: 800 })
+
+    const ids = (q: Parameters<typeof db.queryPhotos>[0]): number[] =>
+      db.queryPhotos({ ...q, scope: 'all' }).items.map((p) => p.id)
+
+    expect(ids({ scope: 'all', lens: 'RF85mm F1.2 L' })).toEqual([a])
+    expect(ids({ scope: 'all', minFocal: 70 })).toEqual([a])
+    expect(ids({ scope: 'all', maxFocal: 60 })).toEqual([b])
+    expect(ids({ scope: 'all', maxAperture: 2 })).toEqual([a])
+    expect(ids({ scope: 'all', maxIso: 400 })).toEqual([a])
+    // c 无拍摄参数：不命中任何范围条件，但参与无条件下查询
+    expect(ids({ scope: 'all' }).sort()).toEqual([a, b, c])
+  })
+
+  it('智能相册可保存并执行拍摄参数条件；非法值在解析时丢弃且不报错', () => {
+    const f = newFolder('C:\\pics')
+    const a = seed(f, 'a', { rating: 5 })
+    db.setPhotoCaptureMeta(a, { lens: 'RF85mm F1.2 L', focal: 85, aperture: 1.2, iso: 100 })
+
+    const sa = db.createSmartAlbum('85mm 大光圈', {
+      lens: 'RF85mm F1.2 L',
+      minFocal: 70,
+      maxFocal: 100,
+      maxAperture: 2,
+      maxIso: 400,
+    })
+    const r = db.queryPhotos({ scope: 'smart', scopeId: sa })
+    expect(r.total).toBe(1)
+    expect(r.items[0].id).toBe(a)
+
+    // 条件隔离：相册未保存镜头条件时，外部传入的镜头条件不得串入
+    const plain = db.createSmartAlbum('仅星级', { minRating: 1 })
+    expect(db.queryPhotos({ scope: 'smart', scopeId: plain, lens: '不存在的镜头' }).total).toBe(1)
+
+    const dirty = db.createSmartAlbum('脏条件', {
+      minFocal: -1,
+      maxFocal: 99_999,
+      maxAperture: 0,
+      maxIso: Number.NaN,
+    } as never)
+    expect(() => db.queryPhotos({ scope: 'smart', scopeId: dirty })).not.toThrow()
+  })
+
+  it('统计分布返回镜头 TOP-N', () => {
+    const f = newFolder('C:\\pics')
+    const a = seed(f, 'a')
+    seed(f, 'b')
+    db.setPhotoCaptureMeta(a, { lens: 'RF85mm F1.2 L', focal: 85, aperture: 1.2, iso: 100 })
+
+    expect(db.libraryDistribution().byLens).toEqual([{ name: 'RF85mm F1.2 L', count: 1 }])
   })
 })

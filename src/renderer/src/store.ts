@@ -49,6 +49,15 @@ export interface FilterFields {
   camera: string
   /** 方向筛选（FEAT-20）：'' 为不限 */
   orientation: '' | 'landscape' | 'portrait'
+  /** 镜头精确筛选（v20）：'' 为不限 */
+  lens: string
+  /** 焦距下限 / 上限（mm）：'' 为不限 */
+  minFocal: string
+  maxFocal: string
+  /** 光圈上限（f 值）：'' 为不限；'2.8' 表示 f/2.8 及更大光圈 */
+  maxAperture: string
+  /** ISO 上限：'' 为不限 */
+  maxIso: string
 }
 
 export interface Filters extends FilterFields {
@@ -71,6 +80,11 @@ export function emptyFilters(): FilterFields {
     untagged: false,
     camera: '',
     orientation: '',
+    lens: '',
+    minFocal: '',
+    maxFocal: '',
+    maxAperture: '',
+    maxIso: '',
   }
 }
 
@@ -81,6 +95,10 @@ export function emptyFilters(): FilterFields {
  * 静默丢弃这两项、仅有相机条件时还会被误判为未设置筛选。
  */
 export function filtersToSmartQuery(s: Filters): SmartAlbumQuery {
+  const num = (v: string): number | undefined => {
+    const n = Number(v)
+    return v !== '' && Number.isFinite(n) && n > 0 ? n : undefined
+  }
   const q: SmartAlbumQuery = {
     keyword: s.keyword.trim() || undefined,
     dateFrom: s.dateFrom || undefined,
@@ -88,6 +106,11 @@ export function filtersToSmartQuery(s: Filters): SmartAlbumQuery {
     minRating: s.minRating || undefined,
     camera: s.camera || undefined,
     orientation: s.orientation || undefined,
+    lens: s.lens || undefined,
+    minFocal: num(s.minFocal),
+    maxFocal: num(s.maxFocal),
+    maxAperture: num(s.maxAperture),
+    maxIso: num(s.maxIso),
     sort: s.sort,
     dir: s.dir,
   }
@@ -124,7 +147,13 @@ export function hasSmartQueryCondition(q: SmartAlbumQuery): boolean {
     q.folderIds?.length ||
     q.untagged ||
     q.camera ||
-    q.orientation
+    q.orientation ||
+    q.lens ||
+    q.minFocal ||
+    q.maxFocal ||
+    q.minAperture ||
+    q.maxAperture ||
+    q.maxIso
   )
 }
 
@@ -334,6 +363,12 @@ function resolveTheme(mode: ThemeMode): 'dark' | 'light' {
   return mode === 'system' ? (systemDarkMq?.matches ? 'dark' : 'light') : mode
 }
 
+/** 筛选输入串 → 数值（空串/非法/非正数视为未设置），与 filtersToSmartQuery 同口径 */
+function numOrUndefined(v: string): number | undefined {
+  const n = Number(v)
+  return v !== '' && Number.isFinite(n) && n > 0 ? n : undefined
+}
+
 function buildQuery(s: AppState): PhotoQuery {
   return {
     scope: s.scope,
@@ -349,6 +384,11 @@ function buildQuery(s: AppState): PhotoQuery {
     untagged: s.untagged || undefined,
     camera: s.camera || undefined,
     orientation: s.orientation || undefined,
+    lens: s.lens || undefined,
+    minFocal: numOrUndefined(s.minFocal),
+    maxFocal: numOrUndefined(s.maxFocal),
+    maxAperture: numOrUndefined(s.maxAperture),
+    maxIso: numOrUndefined(s.maxIso),
     sort: s.sort,
     dir: s.dir,
   }

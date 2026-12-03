@@ -408,6 +408,15 @@ const MIGRATIONS: ((db: Database.Database) => void)[] = [
   (db) => {
     addColumnIfMissing(db, 'albums', 'cover_photo_id', 'INTEGER')
   },
+  // v20: 拍摄参数筛选（镜头/焦距/光圈/ISO）——轻量 EXIF 解析补充入库；
+  //      capture_checked 标记「已尝试解析」，存量行默认 0 由启动回填队列一次性补算
+  (db) => {
+    addColumnIfMissing(db, 'photos', 'lens', 'TEXT')
+    addColumnIfMissing(db, 'photos', 'focal', 'REAL')
+    addColumnIfMissing(db, 'photos', 'aperture', 'REAL')
+    addColumnIfMissing(db, 'photos', 'iso', 'INTEGER')
+    addColumnIfMissing(db, 'photos', 'capture_checked', 'INTEGER NOT NULL DEFAULT 0')
+  },
 ]
 
 function migrate(): void {
@@ -1481,6 +1490,31 @@ function buildPhotoFilter(q: PhotoQuery): { whereSql: string; params: Record<str
   } else if (q.orientation === 'portrait') {
     where.push('p.width IS NOT NULL AND p.height IS NOT NULL AND p.width < p.height')
   }
+  // 拍摄参数（v20）：镜头精确匹配 + 焦距/光圈/ISO 范围；无对应 EXIF 的行不参与范围筛选
+  if (q.lens) {
+    where.push('p.lens = @lens')
+    params.lens = q.lens
+  }
+  if (q.minFocal !== undefined) {
+    where.push('p.focal IS NOT NULL AND p.focal >= @minFocal')
+    params.minFocal = q.minFocal
+  }
+  if (q.maxFocal !== undefined) {
+    where.push('p.focal IS NOT NULL AND p.focal <= @maxFocal')
+    params.maxFocal = q.maxFocal
+  }
+  if (q.minAperture !== undefined) {
+    where.push('p.aperture IS NOT NULL AND p.aperture >= @minAperture')
+    params.minAperture = q.minAperture
+  }
+  if (q.maxAperture !== undefined) {
+    where.push('p.aperture IS NOT NULL AND p.aperture <= @maxAperture')
+    params.maxAperture = q.maxAperture
+  }
+  if (q.maxIso !== undefined) {
+    where.push('p.iso IS NOT NULL AND p.iso <= @maxIso')
+    params.maxIso = q.maxIso
+  }
   return { whereSql: where.length ? `WHERE ${where.join(' AND ')}` : '', params }
 }
 
@@ -1560,6 +1594,13 @@ function resolveSmartFilters(q: PhotoQuery): PhotoQuery {
         untagged: saved.untagged,
         camera: saved.camera,
         orientation: saved.orientation,
+        // 拍摄参数同样以保存条件为准：避免工具栏残留的镜头/焦距/ISO 条件串入智能相册
+        lens: saved.lens,
+        minFocal: saved.minFocal,
+        maxFocal: saved.maxFocal,
+        minAperture: saved.minAperture,
+        maxAperture: saved.maxAperture,
+        maxIso: saved.maxIso,
         sort: saved.sort ?? q.sort,
         dir: saved.dir ?? q.dir,
       }
@@ -1627,6 +1668,22 @@ function parseSmartQuery(raw: string): SmartAlbumQuery {
   if (src.orientation === 'landscape' || src.orientation === 'portrait') {
     out.orientation = src.orientation
   }
+  // 拍摄参数（v20）：镜头串与数值范围白名单，非法/越界值一律丢弃
+  if (typeof src.lens === 'string' && src.lens.trim() && src.lens.length <= 160) {
+    out.lens = src.lens
+  }
+  const numIn = (v: unknown, lo: number, hi: number): number | undefined =>
+    typeof v === 'number' && Number.isFinite(v) && v >= lo && v <= hi ? v : undefined
+  const minFocal = numIn(src.minFocal, 1, 5000)
+  if (minFocal !== undefined) out.minFocal = minFocal
+  const maxFocal = numIn(src.maxFocal, 1, 5000)
+  if (maxFocal !== undefined) out.maxFocal = maxFocal
+  const minAperture = numIn(src.minAperture, 0.5, 128)
+  if (minAperture !== undefined) out.minAperture = minAperture
+  const maxAperture = numIn(src.maxAperture, 0.5, 128)
+  if (maxAperture !== undefined) out.maxAperture = maxAperture
+  const maxIso = numIn(src.maxIso, 1, 10_000_000)
+  if (maxIso !== undefined) out.maxIso = Math.round(maxIso)
   if (typeof src.sort === 'string' && SMART_SORT_KEYS.has(src.sort)) {
     out.sort = src.sort as SmartAlbumQuery['sort']
   }
@@ -2043,18 +2100,39 @@ export function markGpsChecked(id: number): void {
 /** GPS 解析失败态（OPT-47）：2 = 已两次解析失败，不再每次启动自动重试
  *  （与 thumb_status=2 的失败态语义对齐）；重新导入文件夹可重置为 0 */
 export function markGpsFailed(id: number): void {
-  stmt('UPDATE photos SET gps_checked = 2 WHERE id = ?').run(id)
+  // 损坏文件不再重放：GPS 与拍摄参数同时置为「已尝试」，避免每次启动重复入队
+  stmt('UPDATE photos SET gps_checked = 2, capture_checked = 1 WHERE id = ?').run(id)
 }
 
 export function setPhotoCamera(id: number, camera: string | null): void {
   stmt('UPDATE photos SET camera = ? WHERE id = ?').run(camera, id)
 }
 
-/** GPS 回填队列的待处理行：未尝试解析（0）且仍在库中的照片；失败态（2）不重入队 */
-export function listPhotoIdsForGps(): number[] {
+/** 拍摄参数（镜头/焦距/光圈/ISO）：与 GPS/相机同一 EXIF 解析趟写入 */
+export function setPhotoCaptureMeta(
+  id: number,
+  meta: { lens: string | null; focal: number | null; aperture: number | null; iso: number | null },
+): void {
+  stmt('UPDATE photos SET lens = ?, focal = ?, aperture = ?, iso = ? WHERE id = ?').run(
+    meta.lens,
+    meta.focal,
+    meta.aperture,
+    meta.iso,
+    id,
+  )
+}
+
+/** 标记「拍摄参数已尝试解析」：无镜头/光圈数据的照片不再每次启动重入队 */
+export function markCaptureChecked(id: number): void {
+  stmt('UPDATE photos SET capture_checked = 1 WHERE id = ?').run(id)
+}
+
+/** EXIF 回填队列的待处理行：GPS 或拍摄参数尚未尝试解析（含存量库一次性补算） */
+export function listPhotoIdsForExifBackfill(): number[] {
   const rows = stmt(
     `SELECT p.id FROM photos p
-     WHERE p.gps_checked = 0 AND p.missing = 0 AND p.deleted_at IS NULL
+     WHERE (p.gps_checked = 0 OR p.capture_checked = 0)
+       AND p.missing = 0 AND p.deleted_at IS NULL
        AND p.ext NOT IN (${VIDEO_EXT_SQL}) AND ${VISIBLE_FOLDER_SQL}`,
   ).all() as { id: number }[]
   return rows.map((r) => r.id)
@@ -2354,7 +2432,15 @@ export function libraryDistribution(): LibraryDistribution {
        GROUP BY p.camera ORDER BY count DESC LIMIT 8`,
     ).all() as { name: string; count: number }[]
   )
-  return { byMonth, byRating, topTags, byCamera }
+  // 镜头 TOP-N（v20）：与相机同口径，供筛选面板/智能相册的镜头候选
+  const byLens = (
+    stmt(
+      `SELECT p.lens AS name, COUNT(*) AS count
+       FROM photos p WHERE ${VISIBLE_FOLDER_SQL} AND p.deleted_at IS NULL AND p.lens IS NOT NULL
+       GROUP BY p.lens ORDER BY count DESC LIMIT 8`,
+    ).all() as { name: string; count: number }[]
+  )
+  return { byMonth, byRating, topTags, byCamera, byLens }
 }
 
 /** 统计与分布缓存存活时间：导入期 evt:watch 每 500ms 触发一次刷新，短缓存避免重复全扫 */

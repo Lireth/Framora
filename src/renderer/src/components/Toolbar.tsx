@@ -66,6 +66,11 @@ function FilterPopover({ onClose }: { onClose: () => void }): React.JSX.Element 
   const untagged = useStore((s) => s.untagged)
   const camera = useStore((s) => s.camera)
   const orientation = useStore((s) => s.orientation)
+  const lens = useStore((s) => s.lens)
+  const minFocal = useStore((s) => s.minFocal)
+  const maxFocal = useStore((s) => s.maxFocal)
+  const maxAperture = useStore((s) => s.maxAperture)
+  const maxIso = useStore((s) => s.maxIso)
   const tags = useStore((s) => s.tags)
   const albums = useStore((s) => s.albums)
   const folders = useStore((s) => s.folders)
@@ -80,14 +85,17 @@ function FilterPopover({ onClose }: { onClose: () => void }): React.JSX.Element 
   /* 组合筛选（FEAT-18）：多标签 AND、多相册/文件夹 OR，语义与智能相册条件一致 */
   const hasCombo = tagIds.length > 0 || albumIds.length > 0 || folderIds.length > 0 || untagged
 
-  // 相机候选（FEAT-20）：来自统计分布 TOP-N（面板短暂挂载，随开随取）
+  // 相机 / 镜头候选（FEAT-20、v20）：来自统计分布 TOP-N（面板短暂挂载，随开随取）
   const [cameras, setCameras] = useState<{ name: string; count: number }[]>([])
+  const [lenses, setLenses] = useState<{ name: string; count: number }[]>([])
   useEffect(() => {
     let cancelled = false
     api
       .distribution()
       .then((d) => {
-        if (!cancelled) setCameras(d.byCamera)
+        if (cancelled) return
+        setCameras(d.byCamera)
+        setLenses(d.byLens)
       })
       .catch(() => undefined)
     return () => {
@@ -214,6 +222,75 @@ function FilterPopover({ onClose }: { onClose: () => void }): React.JSX.Element 
           )}
         </div>
         <div>
+          <p className="mb-1.5 text-[11.5px] text-ink3">镜头（来自统计解析的 TOP 镜头）</p>
+          <select
+            value={lens}
+            onChange={(e) => setFilter({ lens: e.target.value })}
+            className="h-8 w-full rounded-md border border-line bg-panel px-2 text-xs outline-none"
+          >
+            <option value="">全部镜头</option>
+            {lenses.map((l) => (
+              <option key={l.name} value={l.name}>
+                {l.name}（{l.count}）
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <p className="mb-1.5 text-[11.5px] text-ink3">焦距范围（mm，留空为不限）</p>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              min={1}
+              max={5000}
+              value={minFocal}
+              onChange={(e) => setFilter({ minFocal: e.target.value })}
+              placeholder="最小"
+              className="h-8 w-full rounded-md border border-line bg-panel px-2 text-xs outline-none"
+            />
+            <span className="text-[11px] text-ink3">至</span>
+            <input
+              type="number"
+              min={1}
+              max={5000}
+              value={maxFocal}
+              onChange={(e) => setFilter({ maxFocal: e.target.value })}
+              placeholder="最大"
+              className="h-8 w-full rounded-md border border-line bg-panel px-2 text-xs outline-none"
+            />
+          </div>
+        </div>
+        <div>
+          <p className="mb-1.5 text-[11.5px] text-ink3">光圈上限（f 值，数字越小光圈越大）</p>
+          <select
+            value={maxAperture}
+            onChange={(e) => setFilter({ maxAperture: e.target.value })}
+            className="h-8 w-full rounded-md border border-line bg-panel px-2 text-xs outline-none"
+          >
+            <option value="">不限</option>
+            {['1.4', '2', '2.8', '4', '5.6', '8'].map((v) => (
+              <option key={v} value={v}>
+                f/{v} 及更大
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
+          <p className="mb-1.5 text-[11.5px] text-ink3">ISO 上限</p>
+          <select
+            value={maxIso}
+            onChange={(e) => setFilter({ maxIso: e.target.value })}
+            className="h-8 w-full rounded-md border border-line bg-panel px-2 text-xs outline-none"
+          >
+            <option value="">不限</option>
+            {['100', '200', '400', '800', '1600', '3200', '6400'].map((v) => (
+              <option key={v} value={v}>
+                ISO ≤ {v}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div>
           <p className="mb-1.5 text-[11.5px] text-ink3">排序方式</p>
           <div className="flex gap-2">
             <select
@@ -235,7 +312,17 @@ function FilterPopover({ onClose }: { onClose: () => void }): React.JSX.Element 
             </button>
           </div>
         </div>
-        {(dateFrom || dateTo || minRating > 0 || hasCombo || camera || orientation) && (
+        {(dateFrom ||
+          dateTo ||
+          minRating > 0 ||
+          hasCombo ||
+          camera ||
+          orientation ||
+          lens ||
+          minFocal ||
+          maxFocal ||
+          maxAperture ||
+          maxIso) && (
           <button
             onClick={() => setFilter(emptyFilters())}
             className="flex w-full items-center justify-center gap-1.5 rounded-md border border-line py-1.5 text-xs text-ink2 hover:bg-hover hover:text-ink"
@@ -263,6 +350,11 @@ export function Toolbar(): React.JSX.Element {
   const untagged = useStore((s) => s.untagged)
   const camera = useStore((s) => s.camera)
   const orientation = useStore((s) => s.orientation)
+  const lens = useStore((s) => s.lens)
+  const minFocal = useStore((s) => s.minFocal)
+  const maxFocal = useStore((s) => s.maxFocal)
+  const maxAperture = useStore((s) => s.maxAperture)
+  const maxIso = useStore((s) => s.maxIso)
   const searchHistory = useStore((s) => s.searchHistory)
   const stats = useStore((s) => s.stats)
   const setKeyword = useStore((s) => s.setFilter)
@@ -318,7 +410,11 @@ export function Toolbar(): React.JSX.Element {
     (folderIds.length ? 1 : 0) +
     (untagged ? 1 : 0) +
     (camera ? 1 : 0) +
-    (orientation ? 1 : 0)
+    (orientation ? 1 : 0) +
+    (lens ? 1 : 0) +
+    (minFocal || maxFocal ? 1 : 0) +
+    (maxAperture ? 1 : 0) +
+    (maxIso ? 1 : 0)
 
   // 1–2 字关键词无法走 FTS5 trigram（分词最少 3 字），主进程退回 search_text 逐行匹配；
   // 仅在大库提示，避免小库（逐行匹配仅数毫秒）被无意义提示打扰。

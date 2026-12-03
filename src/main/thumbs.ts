@@ -8,8 +8,10 @@ import {
   getSetting,
   listAllPhotoIds,
   listPhotoIdsForRebuild,
+  markCaptureChecked,
   markGpsChecked,
   setPhotoCamera,
+  setPhotoCaptureMeta,
   setPhotoDimsAndDate,
   setPhotoGps,
   setThumbStatus,
@@ -324,6 +326,9 @@ async function runThumb(id: number, stale: () => boolean): Promise<void> {
     setPhotoDimsAndDate(id, w, h, ex.takenAt)
     if (ex.lat !== null && ex.lon !== null) setPhotoGps(id, ex.lat, ex.lon)
     if (ex.camera) setPhotoCamera(id, ex.camera)
+    // 拍摄参数（v20）：新照片同趟写入，无需进入 EXIF 回填队列
+    setPhotoCaptureMeta(id, { lens: ex.lens, focal: ex.focal, aperture: ex.aperture, iso: ex.iso })
+    markCaptureChecked(id)
     markGpsChecked(id)
     thumbRetries.delete(id)
     setThumbStatus(id, 1)

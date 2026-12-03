@@ -9,6 +9,12 @@ import type { SmartAlbumInfo, SmartAlbumQuery } from '@shared/types'
 const INPUT_CLS =
   'h-8 w-full rounded-md border border-line bg-panel px-2.5 text-xs outline-none focus:border-[var(--c-accent)]'
 
+/** 数值条件输入 → 查询值（空串/非法/非正数视为未设置） */
+function numOrUndef(v: string): number | undefined {
+  const n = Number(v)
+  return v !== '' && Number.isFinite(n) && n > 0 ? n : undefined
+}
+
 /**
  * 智能相册条件编辑器：新建（album=null，draft 为当前筛选）与编辑已有相册共用。
  * 条件语义：多标签 AND、多相册/文件夹 OR，再与关键词/日期/星级取交集。
@@ -39,7 +45,13 @@ export function SmartAlbumDialog({
   const [untagged, setUntagged] = useState(false)
   const [camera, setCamera] = useState('')
   const [orientation, setOrientation] = useState<'' | 'landscape' | 'portrait'>('')
+  const [lens, setLens] = useState('')
+  const [minFocal, setMinFocal] = useState('')
+  const [maxFocal, setMaxFocal] = useState('')
+  const [maxAperture, setMaxAperture] = useState('')
+  const [maxIso, setMaxIso] = useState('')
   const [cameras, setCameras] = useState<{ name: string; count: number }[]>([])
+  const [lenses, setLenses] = useState<{ name: string; count: number }[]>([])
   const [sort, setSort] = useState<SortKey>('taken')
   const [dir, setDir] = useState<'asc' | 'desc'>('desc')
   const [saving, setSaving] = useState(false)
@@ -58,13 +70,21 @@ export function SmartAlbumDialog({
     setUntagged(q.untagged ?? false)
     setCamera(q.camera ?? '')
     setOrientation(q.orientation ?? '')
+    setLens(q.lens ?? '')
+    setMinFocal(q.minFocal !== undefined ? String(q.minFocal) : '')
+    setMaxFocal(q.maxFocal !== undefined ? String(q.maxFocal) : '')
+    setMaxAperture(q.maxAperture !== undefined ? String(q.maxAperture) : '')
+    setMaxIso(q.maxIso !== undefined ? String(q.maxIso) : '')
     setSort(q.sort ?? 'taken')
     setDir(q.dir ?? 'desc')
     setSaving(false)
     // 相机候选（FEAT-20）：与工具栏筛选面板同源（统计分布 TOP-N）
     api
       .distribution()
-      .then((d) => setCameras(d.byCamera))
+      .then((d) => {
+        setCameras(d.byCamera)
+        setLenses(d.byLens)
+      })
       .catch(() => undefined)
   }, [open, album, draft])
 
@@ -80,7 +100,12 @@ export function SmartAlbumDialog({
     folderIds.length > 0 ||
     untagged ||
     !!camera ||
-    !!orientation
+    !!orientation ||
+    !!lens ||
+    !!minFocal ||
+    !!maxFocal ||
+    !!maxAperture ||
+    !!maxIso
 
   const save = async (): Promise<void> => {
     const s = useStore.getState()
@@ -104,6 +129,11 @@ export function SmartAlbumDialog({
       untagged: untagged || undefined,
       camera: camera || undefined,
       orientation: orientation || undefined,
+      lens: lens || undefined,
+      minFocal: numOrUndef(minFocal),
+      maxFocal: numOrUndef(maxFocal),
+      maxAperture: numOrUndef(maxAperture),
+      maxIso: numOrUndef(maxIso),
       sort,
       dir,
     }
@@ -263,6 +293,74 @@ export function SmartAlbumDialog({
               {cameras.map((c) => (
                 <option key={c.name} value={c.name}>
                   {c.name}（{c.count}）
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 gap-3">
+          <div>
+            <p className="mb-1.5 text-[12px] text-ink3">镜头</p>
+            <select value={lens} onChange={(e) => setLens(e.target.value)} className={INPUT_CLS}>
+              <option value="">全部镜头</option>
+              {lenses.map((l) => (
+                <option key={l.name} value={l.name}>
+                  {l.name}（{l.count}）
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <p className="mb-1.5 text-[12px] text-ink3">光圈上限</p>
+            <select
+              value={maxAperture}
+              onChange={(e) => setMaxAperture(e.target.value)}
+              className={INPUT_CLS}
+            >
+              <option value="">不限</option>
+              {['1.4', '2', '2.8', '4', '5.6', '8'].map((v) => (
+                <option key={v} value={v}>
+                  f/{v} 及更大
+                </option>
+              ))}
+            </select>
+          </div>
+          <div>
+            <p className="mb-1.5 text-[12px] text-ink3">焦距下限（mm）</p>
+            <input
+              type="number"
+              min={1}
+              max={5000}
+              value={minFocal}
+              onChange={(e) => setMinFocal(e.target.value)}
+              placeholder="不限"
+              className={INPUT_CLS}
+            />
+          </div>
+          <div>
+            <p className="mb-1.5 text-[12px] text-ink3">焦距上限（mm）</p>
+            <input
+              type="number"
+              min={1}
+              max={5000}
+              value={maxFocal}
+              onChange={(e) => setMaxFocal(e.target.value)}
+              placeholder="不限"
+              className={INPUT_CLS}
+            />
+          </div>
+          <div>
+            <p className="mb-1.5 text-[12px] text-ink3">ISO 上限</p>
+            <select
+              value={maxIso}
+              onChange={(e) => setMaxIso(e.target.value)}
+              className={INPUT_CLS}
+            >
+              <option value="">不限</option>
+              {['100', '200', '400', '800', '1600', '3200', '6400'].map((v) => (
+                <option key={v} value={v}>
+                  ISO ≤ {v}
                 </option>
               ))}
             </select>

@@ -278,12 +278,20 @@ async function extractTaggedPair(
 
 /* ---------- 轻量 EXIF 提取（原 thumbs.readExifQuick，OPT-45 迁入） ---------- */
 
-/** 缩略图管线的轻量 EXIF：拍摄时间 + GPS 坐标 + 相机型号（同一解析趟，避免重复读盘） */
+/** 缩略图管线的轻量 EXIF：拍摄时间 + GPS + 相机 + 拍摄参数（同一解析趟，避免重复读盘） */
 export interface ExifQuick {
   takenAt: number | null
   lat: number | null
   lon: number | null
   camera: string | null
+  /** 镜头型号（LensModel / LensMake） */
+  lens: string | null
+  /** 焦距（mm） */
+  focal: number | null
+  /** 光圈 f 值（数字越小光圈越大） */
+  aperture: number | null
+  /** ISO 感光度 */
+  iso: number | null
 }
 
 /** 接受路径或缓冲：路径输入走 exifr 分块读取（默认仅数百 KB），缓冲输入沿用整块解析 */
@@ -297,7 +305,16 @@ export async function readQuickExif(
   src: string | Uint8Array,
   opts: QuickExifOptions = {},
 ): Promise<ExifQuick> {
-  const out: ExifQuick = { takenAt: null, lat: null, lon: null, camera: null }
+  const out: ExifQuick = {
+    takenAt: null,
+    lat: null,
+    lon: null,
+    camera: null,
+    lens: null,
+    focal: null,
+    aperture: null,
+    iso: null
+  }
   const deep = opts.deepChunks === true && typeof src === 'string'
   try {
     const d = await exifr.parse(src, {
@@ -331,6 +348,28 @@ export async function readQuickExif(
       .join(' ')
       .trim()
     if (camera) out.camera = camera
+    // 拍摄参数（v20）：镜头 / 焦距 / 光圈 / ISO，逐项做范围校验后入库
+    const lens = [d?.LensModel, d?.LensMake].find(
+      (x): x is string => typeof x === 'string' && x.trim().length > 0
+    )
+    if (lens) out.lens = lens.trim()
+    const focal = d?.FocalLength
+    if (typeof focal === 'number' && Number.isFinite(focal) && focal > 0 && focal <= 5000) {
+      out.focal = focal
+    }
+    const aperture = d?.FNumber
+    if (
+      typeof aperture === 'number' &&
+      Number.isFinite(aperture) &&
+      aperture >= 0.5 &&
+      aperture <= 128
+    ) {
+      out.aperture = aperture
+    }
+    const iso = d?.ISO
+    if (typeof iso === 'number' && Number.isFinite(iso) && iso > 0 && iso <= 10_000_000) {
+      out.iso = Math.round(iso)
+    }
   } catch {
     /* no exif */
   }

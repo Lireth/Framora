@@ -394,3 +394,59 @@ describe('TIFF 定点预览提取（按 IFD 偏移只读所需区间）', () => 
     }
   })
 })
+
+/** 构造带拍摄参数标签的 TIFF：IFD0 → ExifIFD{LensModel, FocalLength, FNumber, ISO} */
+function buildCaptureTiff(): Uint8Array {
+  const lens = Buffer.from('RF85mm F1.2 L\0', 'ascii')
+  const ifd0Off = 8
+  const ifd0Len = 2 + 1 * 12 + 4
+  const exifOff = ifd0Off + ifd0Len
+  const exifLen = 2 + 4 * 12 + 4
+  const lensOff = exifOff + exifLen
+  const fnumOff = lensOff + lens.length
+  const focalOff = fnumOff + 8
+  const buf = Buffer.alloc(focalOff + 8)
+
+  buf.write('II', 0, 'ascii')
+  buf.writeUInt16LE(42, 2)
+  buf.writeUInt32LE(ifd0Off, 4)
+
+  // IFD0：ExifIFDPointer
+  buf.writeUInt16LE(1, ifd0Off)
+  buf.writeUInt16LE(0x8769, ifd0Off + 2)
+  buf.writeUInt16LE(4, ifd0Off + 4)
+  buf.writeUInt32LE(1, ifd0Off + 6)
+  buf.writeUInt32LE(exifOff, ifd0Off + 10)
+  buf.writeUInt32LE(0, ifd0Off + 14)
+
+  const entry = (off: number, tag: number, type: number, count: number, value: number): void => {
+    buf.writeUInt16LE(tag, off)
+    buf.writeUInt16LE(type, off + 2)
+    buf.writeUInt32LE(count, off + 4)
+    buf.writeUInt32LE(value, off + 8)
+  }
+  // ExifIFD：按标签升序 FNumber / ISO / FocalLength / LensModel
+  buf.writeUInt16LE(4, exifOff)
+  entry(exifOff + 2, 0x829d, 5, 1, fnumOff) // FNumber RATIONAL
+  entry(exifOff + 14, 0x8827, 3, 1, 800) // ISO SHORT（内联值）
+  entry(exifOff + 26, 0x920a, 5, 1, focalOff) // FocalLength RATIONAL
+  entry(exifOff + 38, 0xa434, 2, lens.length, lensOff) // LensModel ASCII
+  buf.writeUInt32LE(0, exifOff + 50)
+
+  lens.copy(buf, lensOff)
+  buf.writeUInt32LE(18, fnumOff) // f/1.8
+  buf.writeUInt32LE(10, fnumOff + 4)
+  buf.writeUInt32LE(85, focalOff) // 85mm
+  buf.writeUInt32LE(1, focalOff + 4)
+  return new Uint8Array(buf)
+}
+
+describe('轻量 EXIF 拍摄参数（v20）', () => {
+  it('readQuickExif 提取镜头 / 焦距 / 光圈 / ISO', async () => {
+    const ex = await readQuickExif(buildCaptureTiff())
+    expect(ex.lens).toBe('RF85mm F1.2 L')
+    expect(ex.focal).toBe(85)
+    expect(ex.aperture).toBeCloseTo(1.8, 6)
+    expect(ex.iso).toBe(800)
+  })
+})

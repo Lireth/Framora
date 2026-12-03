@@ -295,6 +295,8 @@ export interface ScanEvent {
   symlinks?: number
   /** 用户取消扫描（此时尚未写库，无半成品索引） */
   cancelled?: boolean
+  /** 静默扫描（重新定位等自带结果提示的流程）：渲染层只刷新，不弹扫描完成提示 */
+  quiet?: boolean
   message?: string
 }
 
@@ -340,6 +342,14 @@ export interface ImportResult {
   symlinks?: number
   /** 用户取消导入 */
   cancelled?: boolean
+}
+
+/** 资料库文件夹重新定位结果：旧根前缀替换为新根后重写的照片数 + 新路径重扫摘要 */
+export interface RelocateFolderResult {
+  /** 已重写路径的照片数 */
+  updated: number
+  /** 重定位后按新路径重扫的结果 */
+  scanned: { added: number; updated: number; missing: number }
 }
 
 /** 单张照片的编辑备份条目（按时间倒序） */
@@ -499,6 +509,7 @@ export const IPC_CHANNELS = [
   'library:importFolder',
   'library:importFiles',
   'library:rescan',
+  'library:relocateFolder',
   'library:cancelScan',
   'library:removeFolder',
   'library:stats',

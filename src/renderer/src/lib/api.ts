@@ -23,6 +23,7 @@ import type {
   UpdateCheckResult,
   UpdateState,
   QueryResult,
+  RelocateFolderResult,
   ReviewPage,
   SmartAlbumInfo,
   SmartAlbumQuery,
@@ -90,6 +91,9 @@ export const api = {
   importFolder: (p: string): Promise<ImportResult> => call('library:importFolder', p),
   importFiles: (paths: string[]): Promise<ImportFilesResult> => call('library:importFiles', paths),
   rescan: (id: number): Promise<ImportResult> => call('library:rescan', id),
+  /** 重新定位资料库文件夹：新路径替换旧根前缀，保留照片 id 与整理成果 */
+  relocateFolder: (id: number, newPath: string): Promise<RelocateFolderResult> =>
+    call('library:relocateFolder', id, newPath),
   cancelScan: (): Promise<void> => call('library:cancelScan'),
   removeFolder: (id: number): Promise<{ removed: number }> => call('library:removeFolder', id),
   stats: (): Promise<LibraryStats> => call('library:stats'),

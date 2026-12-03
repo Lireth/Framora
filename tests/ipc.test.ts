@@ -1,5 +1,7 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import path from 'node:path'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 
 /** 被注册的通道名与 handler：electron mock 在 ipc.ts 调用 ipcMain.handle 时收集 */
 const { handled, handlers } = vi.hoisted(() => ({
@@ -25,8 +27,10 @@ vi.mock('electron', () => ({
 
 vi.mock('../src/main/db', () => ({
   getSetting: () => null,
-  listFolders: () => [],
+  listFolders: vi.fn(() => []),
   listPhotoRowsByIds: vi.fn(() => []),
+  listPhotoRowsByFolder: vi.fn(() => []),
+  relocateFolder: vi.fn(),
   softDeletePhotos: vi.fn(() => 0),
 }))
 
@@ -34,7 +38,7 @@ vi.mock('../src/main/scanner', () => ({
   broadcastExport: vi.fn(),
   broadcastLibraryChanged: vi.fn(),
   cancelScan: () => undefined,
-  importFolder: async () => ({ folderId: 0, added: 0, updated: 0, found: 0 }),
+  importFolder: vi.fn(async () => ({ folderId: 0, added: 0, updated: 0, found: 0 })),
   suppressTracking: () => undefined,
   splitImportPaths: async () => ({ dirs: [], files: [], skipped: 0 }),
   trackNewFile: async () => false,
@@ -58,9 +62,9 @@ vi.mock('../src/main/phash', () => ({ bumpPhashGeneration: () => undefined }))
 
 vi.mock('../src/main/watcher', () => ({
   reconcileWatchers: async () => undefined,
-  startWatcher: async () => undefined,
+  startWatcher: vi.fn(async () => undefined),
   stopAllWatchers: async () => undefined,
-  stopWatcher: async () => undefined,
+  stopWatcher: vi.fn(async () => undefined),
 }))
 
 vi.mock('../src/main/imageops', () => ({
@@ -74,7 +78,7 @@ vi.mock('../src/main/imageops', () => ({
     outName: `${base}.${ext}`,
     outPath: `${dir}/${base}.${ext}`,
   }),
-  rekeyEditBackupsBatch: () => undefined,
+  rekeyEditBackupsBatch: vi.fn(),
   removePhotoBackups: async () => undefined,
   resolveRenameTarget: () => ({ kind: 'skip', reason: 'unchanged' }),
   revertEdits: async () => undefined,
@@ -113,6 +117,7 @@ import { EVENT_CHANNELS, IPC_CHANNELS } from '@shared/types'
 import { registerIpc } from '../src/main/ipc'
 import * as db from '../src/main/db'
 import * as scanner from '../src/main/scanner'
+import * as watcher from '../src/main/watcher'
 import * as imageops from '../src/main/imageops'
 
 describe('IPC 通道注册与白名单同源（O8）', () => {
@@ -208,5 +213,112 @@ describe('photos:convert（O14）', () => {
     )
     expect(db.softDeletePhotos).toHaveBeenCalledWith([1])
     expect(r).toEqual({ converted: 1, deleted: 1, failed: 1, cancelled: true })
+  })
+})
+
+describe('library:relocateFolder（资料库重新定位）', () => {
+  let root: string
+
+  beforeEach(() => {
+    handled.length = 0
+    handlers.clear()
+    vi.clearAllMocks()
+    registerIpc()
+    root = mkdtempSync(path.join(tmpdir(), 'framora-relocate-'))
+  })
+
+  afterEach(() => {
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  const folderInfo = (p: string) => ({
+    id: 7,
+    path: p,
+    name: path.basename(p),
+    count: 1,
+    added_at: 1,
+  })
+
+  function callRelocate(folderId: number, p: string): Promise<unknown> {
+    const handler = handlers.get('library:relocateFolder')
+    expect(handler).toBeDefined()
+    return Promise.resolve(handler!({}, folderId, p))
+  }
+
+  it('校验通过后重写索引、静默重扫并重挂监听', async () => {
+    const oldRoot = path.join(root, 'old')
+    const newRoot = path.join(root, 'new')
+    mkdirSync(newRoot, { recursive: true })
+    writeFileSync(path.join(newRoot, 'a.jpg'), 'x')
+    let current = oldRoot
+    let relocated = false
+    vi.mocked(db.listFolders).mockImplementation(() => [folderInfo(current)])
+    vi.mocked(db.listPhotoRowsByFolder).mockImplementation(() => [
+      {
+        id: 1,
+        path: relocated ? path.join(newRoot, 'a.jpg') : path.join(oldRoot, 'a.jpg'),
+        mtime: 1,
+        size: 1,
+        missing: 1,
+      },
+    ])
+    vi.mocked(db.relocateFolder).mockImplementation((_, p) => {
+      current = p
+      relocated = true
+      return { previousPath: oldRoot, name: 'new', updated: 1 }
+    })
+    vi.mocked(scanner.importFolder).mockResolvedValue({
+      folderId: 7,
+      added: 0,
+      updated: 0,
+      found: 1,
+      missing: 0,
+    })
+
+    const r = await callRelocate(7, newRoot)
+
+    expect(r).toEqual({ updated: 1, scanned: { added: 0, updated: 0, missing: 0 } })
+    expect(db.relocateFolder).toHaveBeenCalledWith(7, newRoot)
+    // 编辑备份按路径哈希命名：路径改写后必须按新路径整批重绑定
+    expect(imageops.rekeyEditBackupsBatch).toHaveBeenCalledWith([
+      { id: 1, newPath: path.join(newRoot, 'a.jpg') },
+    ])
+    expect(scanner.importFolder).toHaveBeenCalledWith(newRoot, { quiet: true })
+    expect(watcher.stopWatcher).toHaveBeenCalledWith(7)
+    expect(watcher.startWatcher).toHaveBeenCalledWith(7, newRoot)
+    expect(scanner.broadcastLibraryChanged).toHaveBeenCalled()
+  })
+
+  it('新目录中没有该资料库的照片时拒绝：不改索引、不停监听', async () => {
+    const oldRoot = path.join(root, 'old')
+    const empty = path.join(root, 'empty')
+    mkdirSync(empty, { recursive: true })
+    vi.mocked(db.listFolders).mockReturnValue([folderInfo(oldRoot)])
+    vi.mocked(db.listPhotoRowsByFolder).mockReturnValue([
+      { id: 1, path: path.join(oldRoot, 'a.jpg'), mtime: 1, size: 1, missing: 1 },
+    ])
+
+    await expect(callRelocate(7, empty)).rejects.toThrow('所选目录中没有找到该资料库的照片')
+    expect(db.relocateFolder).not.toHaveBeenCalled()
+    expect(watcher.stopWatcher).not.toHaveBeenCalled()
+  })
+
+  it('目标路径不存在时拒绝', async () => {
+    vi.mocked(db.listFolders).mockReturnValue([folderInfo(path.join(root, 'old'))])
+
+    await expect(callRelocate(7, path.join(root, 'nope'))).rejects.toThrow(
+      '所选路径不是有效的文件夹'
+    )
+  })
+
+  it('与当前路径相同（大小写不敏感）时直接返回 0，不触发重扫', async () => {
+    const oldRoot = path.join(root, 'old')
+    mkdirSync(oldRoot, { recursive: true })
+    vi.mocked(db.listFolders).mockReturnValue([folderInfo(oldRoot)])
+
+    const r = await callRelocate(7, oldRoot.toUpperCase())
+
+    expect(r).toEqual({ updated: 0, scanned: { added: 0, updated: 0, missing: 0 } })
+    expect(db.relocateFolder).not.toHaveBeenCalled()
   })
 })

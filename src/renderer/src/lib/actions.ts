@@ -28,6 +28,31 @@ export async function importFolderAction(): Promise<void> {
   }
 }
 
+/** 资料库重新定位：根目录改名 / 移动 / 换盘后，用新路径替换旧根前缀，
+ *  保留照片 id 与标签 / 评分 / 相册等整理成果；主进程随后按新路径重扫并重挂监听 */
+export async function relocateFolderAction(folder: { id: number; name: string }): Promise<void> {
+  const s = useStore.getState()
+  try {
+    const dir = await api.pickFolder()
+    if (!dir) return
+    const r = await api.relocateFolder(folder.id, dir)
+    if (!r.updated) {
+      s.toast('info', '所选目录与当前资料库路径相同，未做修改')
+      return
+    }
+    s.toast(
+      'success',
+      `已重新定位「${folder.name}」：更新 ${r.updated} 张${
+        r.scanned.missing ? `，标记缺失 ${r.scanned.missing} 张` : ''
+      }`
+    )
+    await s.refreshLibrary()
+    s.refreshPhotos()
+  } catch (e) {
+    useStore.getState().toast('error', e instanceof Error ? e.message : '重新定位失败')
+  }
+}
+
 /** 导入路径集合（文件与文件夹混合）：库内直接入库、库外复制，文件夹注册并扫描 */
 async function importPaths(paths: string[], quietWhenEmpty = false): Promise<void> {
   const s = useStore.getState()

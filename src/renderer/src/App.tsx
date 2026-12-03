@@ -144,12 +144,15 @@ export default function App(): React.JSX.Element {
             if (e.cancelled) {
               s.toast('info', `扫描已取消（已发现 ${e.found ?? 0} 张，未建立索引）`)
             } else {
-              s.toast(
-                'success',
-                `扫描完成：发现 ${e.found ?? 0} 张，新增 ${e.added ?? 0} 张，更新 ${e.updated ?? 0} 张${
-                  e.unsupported ? `，另有 ${e.unsupported} 个无法解码的照片未导入` : ''
-                }${e.missing ? `，标记缺失 ${e.missing} 张` : ''}`
-              )
+              // quiet：重新定位等自带结果提示的流程不再重复弹扫描完成提示
+              if (!e.quiet) {
+                s.toast(
+                  'success',
+                  `扫描完成：发现 ${e.found ?? 0} 张，新增 ${e.added ?? 0} 张，更新 ${e.updated ?? 0} 张${
+                    e.unsupported ? `，另有 ${e.unsupported} 个无法解码的照片未导入` : ''
+                  }${e.missing ? `，标记缺失 ${e.missing} 张` : ''}`
+                )
+              }
               scheduleLibraryRefresh(100)
               schedulePhotosRefresh(150)
             }

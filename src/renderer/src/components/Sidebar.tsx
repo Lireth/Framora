@@ -5,6 +5,7 @@ import {
   Clock,
   Copy,
   Folder,
+  FolderInput,
   FolderPlus,
   Files,
   Image,
@@ -20,7 +21,7 @@ import {
 } from 'lucide-react'
 import { filtersToSmartQuery, hasSmartQueryCondition, useStore } from '../store'
 import { api } from '../lib/api'
-import { importFolderAction } from '../lib/actions'
+import { importFolderAction, relocateFolderAction } from '../lib/actions'
 import { cn, ConfirmDialog, InputDialog, type MenuItem } from './ui'
 import { useContextMenu } from './useContextMenu'
 import { useState } from 'react'
@@ -264,6 +265,11 @@ export function Sidebar(): React.JSX.Element {
           useStore.getState().toast('error', e instanceof Error ? e.message : '扫描失败')
         }
       },
+    },
+    {
+      label: '重新定位…',
+      icon: <FolderInput size={13} />,
+      onClick: () => void relocateFolderAction(folder),
     },
     { separator: true },
     {

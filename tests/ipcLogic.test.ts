@@ -4,6 +4,7 @@ import {
   findOwnerFolder,
   parsePresets,
   pickKeeper,
+  relocatedPath,
   sanitizeAdjustments,
   selectRedundantRows,
   type RedundantRow,
@@ -181,5 +182,29 @@ describe('selectRedundantRows', () => {
       [4, { id: 4, size: 20, imported_at: 2 }],
     ])
     expect(selectRedundantRows([[1, 2], [3, 4]], multi, 'best')).toEqual([1, 3])
+  })
+})
+
+describe('relocatedPath', () => {
+  it('替换根前缀并保留相对路径（含子目录）', () => {
+    expect(relocatedPath('C:\\pics', 'C:\\pics\\a.jpg', 'D:\\new')).toBe(
+      path.join('D:\\new', 'a.jpg')
+    )
+    expect(relocatedPath('C:\\pics', 'C:\\pics\\sub\\b.jpg', 'D:\\new')).toBe(
+      path.join('D:\\new', 'sub\\b.jpg')
+    )
+  })
+
+  it('大小写不敏感，且兼容根路径带尾部分隔符的旧数据', () => {
+    expect(relocatedPath('C:\\pics', 'c:\\PICS\\a.jpg', 'D:\\new')).toBe(
+      path.join('D:\\new', 'a.jpg')
+    )
+    expect(relocatedPath('C:\\pics\\', 'C:\\pics\\a.jpg', 'D:\\new')).toBe(
+      path.join('D:\\new', 'a.jpg')
+    )
+  })
+
+  it('不属于旧根的行返回 null，不误改其它资料库的照片', () => {
+    expect(relocatedPath('C:\\pics', 'C:\\other\\a.jpg', 'D:\\new')).toBeNull()
   })
 })

@@ -251,7 +251,10 @@ async function statAll(
   return out.filter((s): s is FileStat => s !== null)
 }
 
-export async function importFolder(folderPath: string): Promise<ImportResult> {
+export async function importFolder(
+  folderPath: string,
+  opts: { quiet?: boolean } = {},
+): Promise<ImportResult> {
   // 令牌在任何 await 之前登记，保证调用方同步调用 cancelScan 即可取消本次扫描
   const token = { cancelled: false }
   activeScans.add(token)
@@ -307,6 +310,7 @@ export async function importFolder(folderPath: string): Promise<ImportResult> {
         unsupported,
         symlinks,
         cancelled: true,
+        quiet: opts.quiet === true,
       })
       return { folderId, found, added: 0, updated: 0, unsupported, symlinks, cancelled: true }
     }
@@ -392,6 +396,7 @@ export async function importFolder(folderPath: string): Promise<ImportResult> {
       unsupported,
       missing: missings.length,
       symlinks,
+      quiet: opts.quiet === true,
     })
     broadcastLibraryChanged()
     // 扫描写库阶段连续 4 个事务：PASSIVE 合并 WAL，控制库伴生文件体积

@@ -61,6 +61,21 @@ export function findOwnerFolder(
   return best
 }
 
+/**
+ * 资料库重新定位的路径换算：保留旧根之后的相对部分并拼到新根下。
+ * 兼容根路径带尾部分隔符的旧数据；旧路径不以 oldRoot 开头（大小写不敏感）时返回 null，
+ * 调用方据此保持该行原样，不误改其它资料库的照片。
+ */
+export function relocatedPath(
+  oldRoot: string,
+  oldPath: string,
+  newRoot: string,
+): string | null {
+  if (!oldPath.toLowerCase().startsWith(oldRoot.toLowerCase())) return null
+  const rest = oldPath.slice(oldRoot.length).replace(/^[\\/]+/, '')
+  return rest ? path.join(newRoot, rest) : newRoot
+}
+
 /** 「保留最佳 / 保留最早」判定所需的最小行字段 */
 export interface RedundantRow {
   id: number

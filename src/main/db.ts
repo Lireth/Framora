@@ -3,7 +3,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { app, dialog } from 'electron'
 import { computePhashClusters } from './phashCluster'
-import { pickKeeper } from './ipcLogic'
+import { pickKeeper, relocatedPath } from './ipcLogic'
 import { logError } from './log'
 import type {
   AlbumInfo,
@@ -882,6 +882,55 @@ export function addFolder(folderPath: string, name: string): number {
   )
   if (info.changes > 0) return Number(info.lastInsertRowid)
   return getFolderByPath(folderPath)!.id
+}
+
+/**
+ * 资料库文件夹重新定位：旧根前缀替换为新根，批量重写该文件夹下照片路径。
+ * 只改索引不做 IO——新路径有效性由调用方（IPC 层）校验后调用；
+ * 范围按 folder_id 限定，照片 id、标签/评分/相册关系保留；
+ * 编辑备份按「id + 路径哈希」命名，由调用方在路径改写后重绑定。
+ */
+export function relocateFolder(
+  folderId: number,
+  newPath: string,
+): { previousPath: string; name: string; updated: number } {
+  const folder = stmt('SELECT path, name, deleted_at FROM folders WHERE id = ?').get(folderId) as
+    | { path: string; name: string; deleted_at: number | null }
+    | undefined
+  if (!folder || folder.deleted_at !== null) throw new Error('文件夹不存在或已移除')
+  const oldRoot = folder.path
+  if (oldRoot.toLowerCase() === newPath.toLowerCase()) {
+    return { previousPath: oldRoot, name: folder.name, updated: 0 }
+  }
+  const occupied = getFolderByPath(newPath)
+  if (occupied && occupied.id !== folderId) throw new Error('该路径已被其它资料库文件夹占用')
+  const name = path.basename(newPath) || newPath
+  const rows = stmt('SELECT id, path FROM photos WHERE folder_id = ?').all(folderId) as {
+    id: number
+    path: string
+  }[]
+  // 前缀匹配大小写不敏感（Windows FS 语义）；不含旧前缀的行保持原样（防御异常数据）
+  const affected: { id: number; path: string }[] = []
+  for (const r of rows) {
+    const next = relocatedPath(oldRoot, r.path, newPath)
+    if (next !== null) affected.push({ id: r.id, path: next })
+  }
+  try {
+    db.transaction(() => {
+      stmt('UPDATE folders SET path = ?, name = ? WHERE id = ?').run(newPath, name, folderId)
+      const upd = stmt('UPDATE photos SET path = ? WHERE id = ?')
+      for (const r of affected) upd.run(r.path, r.id)
+      // 文件夹名参与检索文本：受影响照片整批重算（事务内入脏队列，检索前统一冲刷）
+      recomputeSearchText(affected.map((r) => r.id))
+    })()
+  } catch (err) {
+    const code = (err as { code?: string } | null)?.code
+    if (typeof code === 'string' && code.startsWith('SQLITE_CONSTRAINT')) {
+      throw new Error('目标路径下已有照片被索引，请先移除占用该目录的资料库', { cause: err })
+    }
+    throw err
+  }
+  return { previousPath: oldRoot, name, updated: affected.length }
 }
 
 /**

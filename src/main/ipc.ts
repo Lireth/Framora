@@ -11,7 +11,13 @@ import type {
   SaveDialogReturnValue,
 } from 'electron'
 import * as db from './db'
-import { findOwnerFolder, parsePresets, sanitizeAdjustments, selectRedundantRows } from './ipcLogic'
+import {
+  findOwnerFolder,
+  parsePresets,
+  relocatedPath,
+  sanitizeAdjustments,
+  selectRedundantRows,
+} from './ipcLogic'
 import { IMAGE_EXTS, formatBytes, formatDateTime } from '@shared/formats'
 import {
   broadcastExport,
@@ -315,6 +321,58 @@ export function registerIpc(): void {
   })
 
   handle('library:cancelScan', () => cancelScan())
+
+  /**
+   * 资料库文件夹重新定位：根目录改名 / 移动 / 换盘后，用新路径替换旧根前缀，
+   * 保留照片 id 与标签/评分/相册等全部整理成果；完成后按新路径重扫并重挂监听。
+   */
+  handle('library:relocateFolder', async (_e, folderId: number, newPath: string) => {
+    const folder = listFolders().find((f) => f.id === folderId)
+    if (!folder) throw new Error('文件夹不存在')
+    if (typeof newPath !== 'string' || !newPath.trim()) throw new Error('未选择新的文件夹路径')
+    const target = path.resolve(newPath.trim())
+    const st = await fs.promises.stat(target).catch(() => null)
+    if (!st || !st.isDirectory()) throw new Error('所选路径不是有效的文件夹')
+    if (target.toLowerCase() === folder.path.toLowerCase()) {
+      return { updated: 0, scanned: { added: 0, updated: 0, missing: 0 } }
+    }
+    if (
+      listFolders().some((f) => f.id !== folderId && f.path.toLowerCase() === target.toLowerCase())
+    ) {
+      throw new Error('该路径已在资料库中')
+    }
+    // 抽样校验：新根下应能按旧相对路径找到照片，避免误选目录后整库索引被改写。
+    // 优先抽样未缺失的行：早期文件被删过的资料库里，缺失行不代表新目录选错了
+    const rowsOfFolder = db.listPhotoRowsByFolder(folderId)
+    const present = rowsOfFolder.filter((r) => !r.missing)
+    const sample = (present.length ? present : rowsOfFolder).slice(0, 20)
+    if (sample.length) {
+      const matched = sample.filter((r) => {
+        const next = relocatedPath(folder.path, r.path, target)
+        return next !== null && fs.existsSync(next)
+      }).length
+      if (!matched) throw new Error('所选目录中没有找到该资料库的照片，已取消重新定位')
+    }
+    await stopWatcher(folderId)
+    try {
+      const moved = db.relocateFolder(folderId, target)
+      // 编辑备份按「id + 路径哈希」命名（O3）：路径改写后整批重绑定，历史版本仍可恢复
+      rekeyEditBackupsBatch(
+        db.listPhotoRowsByFolder(folderId).map((r) => ({ id: r.id, newPath: r.path })),
+      )
+      // 静默重扫：按磁盘实际清单恢复缺失标记 / 更新 size/mtime / 纳入新增文件
+      const scan = await importFolder(target, { quiet: true })
+      broadcastLibraryChanged()
+      return {
+        updated: moved.updated,
+        scanned: { added: scan.added, updated: scan.updated, missing: scan.missing ?? 0 },
+      }
+    } finally {
+      // 无论重扫是否成功，都按库里登记（可能已更新）的路径重挂监听
+      const latest = listFolders().find((f) => f.id === folderId)
+      if (latest) await startWatcher(folderId, latest.path)
+    }
+  })
 
   handle('library:removeFolder', async (_e, folderId: number) => {
     await stopWatcher(folderId)

@@ -1413,3 +1413,52 @@ describe('相册封面（F3）', () => {
     expect(cover(album).id).toBe(b)
   })
 })
+
+describe('资料库文件夹重新定位', () => {
+  it('新根前缀替换旧根，保留 id / 标签 / 星级 / 相册，检索文本跟随文件夹名', () => {
+    const f = newFolder('C:\\pics')
+    const a = seed(f, 'a', { rating: 5 })
+    seed(f, 'b')
+    const tag = db.createTag('人像', null)
+    db.setPhotoTags(a, [tag.id])
+    const album = db.createAlbum('精选', null)
+    db.batchAlbum([a], album)
+
+    const r = db.relocateFolder(f, 'D:\\new')
+    expect(r.updated).toBe(2)
+    expect(r.previousPath).toBe('C:\\pics')
+
+    // 路径按新根重写，id 与全部关联关系保留
+    const rows = db.queryPhotos({ scope: 'folder', scopeId: f }).items
+    expect(rows.map((p) => p.path).sort()).toEqual(['D:\\new\\a.jpg', 'D:\\new\\b.jpg'])
+    expect(rows.some((p) => p.id === a)).toBe(true)
+    const rec = db.getPhotoRecord(a)!
+    expect(rec.rating).toBe(5)
+    expect(rec.tags.map((t) => t.name)).toEqual(['人像'])
+    expect(rec.albums.map((al) => al.name)).toEqual(['精选'])
+    expect(db.listFolders().find((x) => x.id === f)?.name).toBe('new')
+
+    // 文件夹名参与检索文本：新名可命中，旧名不再命中
+    expect(db.queryPhotos({ scope: 'all', keyword: 'new' }).total).toBe(2)
+    expect(db.queryPhotos({ scope: 'all', keyword: 'pics' }).total).toBe(0)
+  })
+
+  it('目标路径已被其它资料库占用时报错，且不修改任何行', () => {
+    const f = newFolder('C:\\pics')
+    newFolder('D:\\taken')
+    const a = seed(f, 'a')
+
+    expect(() => db.relocateFolder(f, 'D:\\TAKEN')).toThrow('该路径已被其它资料库文件夹占用')
+    expect(db.getPhotoRow(a)?.path).toBe('C:\\pics\\a.jpg')
+    expect(db.listFolders().find((x) => x.id === f)?.path).toBe('C:\\pics')
+  })
+
+  it('目标与原路径相同（大小写不敏感）时视为无变化', () => {
+    const f = newFolder('C:\\pics')
+    const a = seed(f, 'a')
+
+    expect(db.relocateFolder(f, 'c:\\PICS').updated).toBe(0)
+    expect(db.getPhotoRow(a)?.path).toBe('C:\\pics\\a.jpg')
+    expect(db.listFolders().find((x) => x.id === f)?.path).toBe('C:\\pics')
+  })
+})

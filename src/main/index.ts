@@ -14,7 +14,12 @@ import {
 import { themeBackground } from './theme'
 import type { ThemeMode } from '@shared/types'
 import { registerIpc } from './ipc'
-import { isImagePath, isPathInsideRoot, parseThumbRequest } from './scanner'
+import {
+  isImagePath,
+  parseThumbRequest,
+  resolveRealPathInsideRoots,
+  shouldAllowNavigation,
+} from './scanner'
 import { stopAllWatchers, reconcileWatchers } from './watcher'
 import { bumpThumbGeneration, clearThumbQueue, enqueueThumb, thumbsDir } from './thumbs'
 import { ensurePreview } from './previewService'
@@ -141,6 +146,16 @@ function createWindow(): void {
   win.on('unmaximize', () => notifyMaximize(false))
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
 
+  // 顶层导航守卫（S2）：应用不做跨页导航，仅放行「刷新当前页」（URL 相同）。
+  // 拖入 HTML、location.href 注入等都因此被拦在非应用页面之外。
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!shouldAllowNavigation(win?.webContents.getURL() ?? '', url)) e.preventDefault()
+  })
+  // Web 权限一律拒绝：本项目不使用摄像头 / 麦克风 / 定位 / 通知等浏览器权限
+  win.webContents.session.setPermissionRequestHandler((_wc, _permission, callback) =>
+    callback(false),
+  )
+
   if (isDev && process.env['ELECTRON_RENDERER_URL']) {
     win.loadURL(process.env['ELECTRON_RENDERER_URL'])
     if (process.env['FRAMORA_DEVTOOLS']) {
@@ -151,10 +166,12 @@ function createWindow(): void {
   }
 }
 
-/** 校验路径位于已注册资料库文件夹内（media 协议纵深防御，防止任意路径读取）；
- *  判定核心抽取为 isPathInsideRoot 纯逻辑（OPT-50 可测） */
-function isInsideLibrary(p: string): boolean {
-  return listFolderPaths().some((root) => isPathInsideRoot(root, p))
+/**
+ * 校验并返回库内真实路径（S1）：media 协议纵深防御——词法白名单之后再做
+ * realpath 归一，库内 junction / 符号链接指向库外时一律拒绝（判定核心可单测）。
+ */
+async function resolveLibraryFile(p: string): Promise<string | null> {
+  return resolveRealPathInsideRoots(listFolderPaths(), p, (x) => fs.promises.realpath(x))
 }
 
 /** 读取本地文件并附加缓存头（media/thumb 的 URL 均带版本参数，可安全 immutable） */
@@ -173,13 +190,15 @@ function registerProtocols(): void {
       // 不再二次解码：文件名含字面 %（如 100%_test.jpg）时二次解码会抛 URIError 返回
       // 400，含 %20 字面量则被错误翻译成空格导致 404
       const p = u.searchParams.get('p') ?? ''
-      if (!p || !isImagePath(p) || !isInsideLibrary(p)) {
-        return new Response(null, { status: 404 })
-      }
+      if (!p || !isImagePath(p)) return new Response(null, { status: 404 })
+      // 词法 + 真实路径双重校验（S1）：解析链接后再校验扩展名与位置，
+      // 库内指向库外的 junction 无法借 media:// 读取任意文件
+      const real = await resolveLibraryFile(p)
+      if (!real || !isImagePath(real)) return new Response(null, { status: 404 })
       // 协议层热路径改异步 stat（一次调用合并 exists+isFile），不再阻塞主进程事件循环
-      const st = await fs.promises.stat(p).catch(() => null)
+      const st = await fs.promises.stat(real).catch(() => null)
       if (!st || !st.isFile()) return new Response(null, { status: 404 })
-      return await fileResponse(p)
+      return await fileResponse(real)
     } catch {
       return new Response(null, { status: 400 })
     }
@@ -233,6 +252,12 @@ if (!gotLock) {
 
   app.setAppUserModelId('com.framora.desktop')
   Menu.setApplicationMenu(null)
+
+  // 安全加固（S2）：任何 webContents 都禁止挂载 webview——本项目不使用 <webview>，
+  // 拒绝后可消除「嵌入页面 + 自带 preload」这类绕过窗口守卫的路径
+  app.on('web-contents-created', (_e, contents) => {
+    contents.on('will-attach-webview', (event) => event.preventDefault())
+  })
 
   app.whenReady().then(async () => {
     try {

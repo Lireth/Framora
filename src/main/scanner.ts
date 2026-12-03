@@ -115,6 +115,40 @@ export function parseThumbRequest(url: string): { id: number; preview: boolean }
   }
 }
 
+/**
+ * 顶层导航策略（S2）：应用不做跨页跳转，只允许「刷新当前页」——目标 URL 必须与
+ * 当前 URL 完全相同。拖入 HTML、location.href 注入等目标一律阻断。
+ */
+export function shouldAllowNavigation(currentUrl: string, targetUrl: string): boolean {
+  return !!currentUrl && targetUrl === currentUrl
+}
+
+/**
+ * 真实路径包含校验（S1）：词法预筛 + realpath 归一后比较，防止库内的
+ * junction / 符号链接指向库外，从而经 media:// 读取任意文件。
+ *
+ * 返回库内的真实路径（调用方据此再校验扩展名并服务该路径）；词法越界、
+ * 目标不可解析（已删除/权限不足）或真实路径落在所有根之外时返回 null。
+ * realpath 由调用方注入：单测可覆盖「链接越界 / 根为链接 / 目标缺失」分支。
+ */
+export async function resolveRealPathInsideRoots(
+  roots: readonly string[],
+  target: string,
+  realpath: (p: string) => Promise<string>,
+): Promise<string | null> {
+  // 词法预筛：不在任何根下的路径无需 realpath（也不对库外路径做无谓 IO）
+  const candidates = roots.filter((root) => isPathInsideRoot(root, target))
+  if (!candidates.length) return null
+  const realTarget = await realpath(target).catch(() => null)
+  if (!realTarget) return null
+  for (const root of candidates) {
+    // 根自身也可能是链接（用户把 junction 注册为资料库根）：按真实路径比较
+    const realRoot = await realpath(root).catch(() => root)
+    if (isPathInsideRoot(realRoot, realTarget)) return realTarget
+  }
+  return null
+}
+
 /** 编辑写回中断的崩溃残留后缀（imageops.atomicReplace 的移位文件） */
 const FRAMORA_OLD_SUFFIX = '.framora-old'
 

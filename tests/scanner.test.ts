@@ -32,6 +32,8 @@ import {
   isImagePath,
   isPathInsideRoot,
   parseThumbRequest,
+  resolveRealPathInsideRoots,
+  shouldAllowNavigation,
   splitImportPaths,
   trackChangedFile,
   trackDeletedFile,
@@ -441,5 +443,80 @@ describe('协议边界纯逻辑（OPT-50）', () => {
     expect(parseThumbRequest('thumb://t/12.gif')).toBeNull()
     expect(parseThumbRequest('thumb://t/-1.webp')).toBeNull()
     expect(parseThumbRequest('not a url')).toBeNull()
+  })
+})
+
+describe('顶层导航策略（S2）', () => {
+  const current = 'file:///C:/app/out/renderer/index.html'
+
+  it('仅放行刷新当前页（URL 完全相同）', () => {
+    expect(shouldAllowNavigation(current, current)).toBe(true)
+  })
+
+  it('跨页 / 外部协议 / 无当前页面时一律阻断', () => {
+    expect(shouldAllowNavigation(current, 'file:///C:/Windows/System32/drivers/etc/hosts')).toBe(
+      false,
+    )
+    expect(shouldAllowNavigation(current, 'https://example.com/')).toBe(false)
+    expect(shouldAllowNavigation(current, `${current}#/other`)).toBe(false)
+    // 窗口尚未加载任何页面（getURL 为空）时不允许导航
+    expect(shouldAllowNavigation('', current)).toBe(false)
+  })
+})
+
+describe('media:// 真实路径校验（S1）', () => {
+  const root = path.resolve('C:/library')
+  const file = path.join(root, 'a.jpg')
+
+  /** 按给定映射模拟 realpath；未命中即抛 ENOENT（等价于文件不存在） */
+  const fakeRealpath =
+    (map: Record<string, string>) =>
+    async (p: string): Promise<string> => {
+      const hit = map[p]
+      if (hit === undefined) throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+      return hit
+    }
+
+  it('库内普通路径：返回真实路径', async () => {
+    const realpath = fakeRealpath({ [root]: root, [file]: file })
+    await expect(resolveRealPathInsideRoots([root], file, realpath)).resolves.toBe(file)
+  })
+
+  it('库内 junction 指向库外：真实路径越界 → 拒绝', async () => {
+    const link = path.join(root, 'link.jpg')
+    const outside = path.resolve('C:/Windows/secret.jpg')
+    const realpath = fakeRealpath({ [root]: root, [link]: outside })
+    await expect(resolveRealPathInsideRoots([root], link, realpath)).resolves.toBeNull()
+  })
+
+  it('资料库根本身是链接：按真实路径放行', async () => {
+    const realRoot = path.resolve('E:/photos')
+    const throughLink = path.join(root, 'b.jpg')
+    const realFile = path.join(realRoot, 'b.jpg')
+    const realpath = fakeRealpath({ [root]: realRoot, [throughLink]: realFile })
+    await expect(resolveRealPathInsideRoots([root], throughLink, realpath)).resolves.toBe(realFile)
+  })
+
+  it('词法越界直接拒绝，且不对库外路径做 realpath IO', async () => {
+    let calls = 0
+    const realpath = async (): Promise<string> => {
+      calls++
+      return root
+    }
+    await expect(
+      resolveRealPathInsideRoots([root], path.resolve('D:/other/a.jpg'), realpath),
+    ).resolves.toBeNull()
+    expect(calls).toBe(0)
+  })
+
+  it('目标不可解析（已删除 / 权限不足）→ 拒绝', async () => {
+    const realpath = fakeRealpath({ [root]: root })
+    await expect(resolveRealPathInsideRoots([root], file, realpath)).resolves.toBeNull()
+  })
+
+  it('共享前缀的兄弟目录不算库内', async () => {
+    const sibling = path.resolve('C:/library-evil/a.jpg')
+    const realpath = fakeRealpath({ [root]: root, [sibling]: sibling })
+    await expect(resolveRealPathInsideRoots([root], sibling, realpath)).resolves.toBeNull()
   })
 })

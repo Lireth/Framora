@@ -17,7 +17,7 @@ import {
   MapPin,
   BarChart3,
 } from 'lucide-react'
-import { useStore } from '../store'
+import { filtersToSmartQuery, hasSmartQueryCondition, useStore } from '../store'
 import { api } from '../lib/api'
 import { importFolderAction } from '../lib/actions'
 import { cn, ConfirmDialog, InputDialog, type MenuItem } from './ui'
@@ -89,6 +89,9 @@ function smartSummary(
     )
   }
   if (q.untagged) parts.push('未加标签')
+  // 相机 / 方向（FEAT-20）：保存条件时一并带入，摘要也需如实展示
+  if (q.orientation) parts.push(q.orientation === 'landscape' ? '横幅' : '竖幅')
+  if (q.camera) parts.push(`相机：${q.camera}`)
   if (q.sort) parts.push(`${SORT_LABELS[q.sort] ?? q.sort}${q.dir === 'asc' ? '升序' : '降序'}`)
   return parts.length ? parts.join(' · ') : '未设置条件'
 }
@@ -376,44 +379,13 @@ export function Sidebar(): React.JSX.Element {
     },
   ]
 
-  /** 把当前视图的筛选条件（含组合筛选与标签/相册/文件夹作用域）带进智能相册编辑器 */
+  /** 把当前视图的筛选条件（含组合筛选、相机/方向与作用域归属）带进智能相册编辑器 */
   const saveCurrentFiltersAsSmart = (): void => {
     const s = useStore.getState()
-    const q: SmartAlbumQuery = {
-      keyword: s.keyword.trim() || undefined,
-      dateFrom: s.dateFrom || undefined,
-      dateTo: s.dateTo || undefined,
-      minRating: s.minRating || undefined,
-      sort: s.sort,
-      dir: s.dir,
-    }
-    // 组合筛选（FEAT-18）与作用域归属合并：同类条件取并集
-    const untagged = s.untagged || s.scope === 'untagged'
-    if (untagged) q.untagged = true
-    if (!untagged) {
-      const tagIds = [
-        ...new Set([...s.tagIds, ...(s.scope === 'tag' && s.scopeId ? [s.scopeId] : [])]),
-      ]
-      if (tagIds.length) q.tagIds = tagIds
-    }
-    const albumIds = [
-      ...new Set([...s.albumIds, ...(s.scope === 'album' && s.scopeId ? [s.scopeId] : [])]),
-    ]
-    if (albumIds.length) q.albumIds = albumIds
-    const folderIds = [
-      ...new Set([...s.folderIds, ...(s.scope === 'folder' && s.scopeId ? [s.scopeId] : [])]),
-    ]
-    if (folderIds.length) q.folderIds = folderIds
-    const hasFilter =
-      !!q.keyword ||
-      !!q.dateFrom ||
-      !!q.dateTo ||
-      !!q.minRating ||
-      !!q.tagIds?.length ||
-      !!q.albumIds?.length ||
-      !!q.folderIds?.length ||
-      !!q.untagged
-    if (!hasFilter) {
+    // 条件映射与「是否存在条件」判定同源于 store（O9）：此前内联实现遗漏
+    // camera/orientation，仅有相机条件时还会被误判为未设置筛选
+    const q = filtersToSmartQuery(s)
+    if (!hasSmartQueryCondition(q)) {
       s.toast('info', '请先设置筛选条件，或进入标签 / 相册 / 文件夹视图再保存')
       return
     }

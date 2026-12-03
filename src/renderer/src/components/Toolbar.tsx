@@ -1,11 +1,12 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { Clock, FilePlus, FolderPlus, Grid3x3, Info, LayoutGrid, Search, SlidersHorizontal, Square, Trash2, X } from 'lucide-react'
-import { useStore, type SortKey } from '../store'
+import { emptyFilters, useStore, type SortKey } from '../store'
 import { api } from '../lib/api'
 import { emptyTrashAction, importFilesAction, importFolderAction, selectRedundantAction } from '../lib/actions'
 import { SORT_OPTIONS } from '@shared/formats'
 import {
   chipCls,
+  ChipGroup,
   cn,
   ConfirmDialog,
   IconButton,
@@ -125,9 +126,9 @@ function FilterPopover({ onClose }: { onClose: () => void }): React.JSX.Element 
           <p className="mb-1.5 text-[11.5px] text-ink3">最低星级</p>
           <StarRating value={minRating} onChange={(v) => setFilter({ minRating: v })} size={17} />
         </div>
-        <div>
-          <div className="mb-1.5 flex items-center justify-between">
-            <p className="text-[11.5px] text-ink3">标签（同时包含全部所选）</p>
+        <ChipGroup
+          label="标签（同时包含全部所选）"
+          action={
             <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-ink3">
               <input
                 type="checkbox"
@@ -143,68 +144,27 @@ function FilterPopover({ onClose }: { onClose: () => void }): React.JSX.Element 
               />
               仅未加标签
             </label>
-          </div>
-          {tags.length ? (
-            <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto pr-1">
-              {tags.map((t) => (
-                <button
-                  key={t.id}
-                  disabled={untagged}
-                  onClick={() => setFilter({ tagIds: toggleId(tagIds, t.id) })}
-                  className={chipCls(!untagged && tagIds.includes(t.id))}
-                >
-                  <span
-                    className="h-2 w-2 shrink-0 rounded-full border border-black/20"
-                    style={{ background: t.color ?? 'var(--c-ink-3)' }}
-                  />
-                  {t.name}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <p className="text-[11px] text-ink3">暂无标签</p>
-          )}
-        </div>
-        <div>
-          <p className="mb-1.5 text-[11.5px] text-ink3">相册（属于任一所选）</p>
-          {albums.length ? (
-            <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto pr-1">
-              {albums.map((a) => (
-                <button
-                  key={a.id}
-                  onClick={() => setFilter({ albumIds: toggleId(albumIds, a.id) })}
-                  className={chipCls(albumIds.includes(a.id))}
-                >
-                  <span
-                    className="h-2 w-2 shrink-0 rounded-full border border-black/20"
-                    style={{ background: a.color ?? 'var(--c-ink-3)' }}
-                  />
-                  {a.name}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <p className="text-[11px] text-ink3">暂无相册</p>
-          )}
-        </div>
-        <div>
-          <p className="mb-1.5 text-[11.5px] text-ink3">文件夹（限定在任一所选，留空为全库）</p>
-          {folders.length ? (
-            <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto pr-1">
-              {folders.map((f) => (
-                <button
-                  key={f.id}
-                  onClick={() => setFilter({ folderIds: toggleId(folderIds, f.id) })}
-                  className={chipCls(folderIds.includes(f.id))}
-                >
-                  {f.name}
-                </button>
-              ))}
-            </div>
-          ) : (
-            <p className="text-[11px] text-ink3">暂无资料库文件夹</p>
-          )}
-        </div>
+          }
+          items={tags}
+          selected={tagIds}
+          onToggle={(id) => setFilter({ tagIds: toggleId(tagIds, id) })}
+          disabled={untagged}
+          emptyText="暂无标签"
+        />
+        <ChipGroup
+          label="相册（属于任一所选）"
+          items={albums}
+          selected={albumIds}
+          onToggle={(id) => setFilter({ albumIds: toggleId(albumIds, id) })}
+          emptyText="暂无相册"
+        />
+        <ChipGroup
+          label="文件夹（限定在任一所选，留空为全库）"
+          items={folders}
+          selected={folderIds}
+          onToggle={(id) => setFilter({ folderIds: toggleId(folderIds, id) })}
+          emptyText="暂无资料库文件夹"
+        />
         <div>
           <p className="mb-1.5 text-[11.5px] text-ink3">方向（FEAT-20 按显示宽高）</p>
           <div className="flex gap-1.5">
@@ -269,19 +229,7 @@ function FilterPopover({ onClose }: { onClose: () => void }): React.JSX.Element 
         </div>
         {(dateFrom || dateTo || minRating > 0 || hasCombo || camera || orientation) && (
           <button
-            onClick={() =>
-              setFilter({
-                dateFrom: '',
-                dateTo: '',
-                minRating: 0,
-                tagIds: [],
-                albumIds: [],
-                folderIds: [],
-                untagged: false,
-                camera: '',
-                orientation: ''
-              })
-            }
+            onClick={() => setFilter(emptyFilters())}
             className="flex w-full items-center justify-center gap-1.5 rounded-md border border-line py-1.5 text-xs text-ink2 hover:bg-hover hover:text-ink"
           >
             <X size={12} /> 清除筛选条件

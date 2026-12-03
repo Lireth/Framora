@@ -20,33 +20,33 @@ import { logError } from './log'
 import { isRawExt } from '@shared/formats'
 import { extractRawPreviewPair, readQuickExif, type ExifQuick } from './rawPreview'
 import { IO_CONCURRENCY, mapLimited } from './disk'
+import { createTaskQueue } from './taskQueue'
 import type { CleanupResult } from '@shared/types'
 
 const CONCURRENCY = Math.max(2, Math.min(6, os.cpus().length - 1))
 
-/** 双通道队列：urgent（浏览触发的按需生成）优先于 bulk（扫描/重建批量入队），
- *  万级导入时用户翻到未生成的照片无需排到队尾 */
-const queueUrgent: number[] = []
-const queueBulk: number[] = []
-const queuedUrgent = new Set<number>()
-const queuedBulk = new Set<number>()
-let running = 0
+/** 瞬时失败重试（短暂文件锁/杀毒扫描等）：有限次数 + 递增退避；耗尽后进入失败态 */
+const THUMB_RETRY_DELAYS = [1000, 3000]
+const thumbRetries = new Map<number, number>()
 
-/** 库代次：换库（备份导入）后递增；在途任务按开始时捕获的代次校验，过期写入作废 */
-let generation = 0
+/** 双通道队列与库代次守卫统一由 taskQueue 提供（O10）：
+ *  urgent（浏览触发的按需生成）优先于 bulk（扫描/重建批量入队），
+ *  万级导入时用户翻到未生成的照片无需排到队尾 */
+const queue = createTaskQueue({
+  concurrency: CONCURRENCY,
+  // run 内部已捕获错误并转成重试/失败态，队列层不再重复记录
+  onError: () => undefined,
+  run: (id, { stale }) => runThumb(id, stale),
+})
 
 export function bumpThumbGeneration(): void {
-  generation++
+  queue.bumpGeneration()
 }
 
 /** 当前库代次：thumbs 队列之外的旁路写盘方（如 previewService）捕获校验用 */
 export function currentThumbGeneration(): number {
-  return generation
+  return queue.generation()
 }
-
-/** 瞬时失败重试（短暂文件锁/杀毒扫描等）：有限次数 + 递增退避；耗尽后进入失败态 */
-const THUMB_RETRY_DELAYS = [1000, 3000]
-const thumbRetries = new Map<number, number>()
 
 export function thumbsDir(): string {
   return path.join(app.getPath('userData'), 'thumbs')
@@ -253,52 +253,17 @@ function emit(id: number, status: 'ok' | 'fail'): void {
 }
 
 export function enqueueThumb(id: number, priority: 'urgent' | 'bulk' = 'bulk'): void {
-  if (queuedUrgent.has(id) || queuedBulk.has(id)) return
-  if (priority === 'urgent') {
-    queuedUrgent.add(id)
-    queueUrgent.push(id)
-  } else {
-    queuedBulk.add(id)
-    queueBulk.push(id)
-  }
-  pump()
+  queue.push(id, priority)
 }
 
 /** 清空待生成队列（进行中的单张会自然完成），返回被移除的数量；剩余照片下次启动续跑 */
 export function clearThumbQueue(): number {
-  const drained = queueUrgent.length + queueBulk.length
-  queueUrgent.length = 0
-  queueBulk.length = 0
-  queuedUrgent.clear()
-  queuedBulk.clear()
-  return drained
+  return queue.clear()
 }
 
-function pump(): void {
-  while (
-    running < CONCURRENCY &&
-    (queueUrgent.length > 0 || queueBulk.length > 0)
-  ) {
-    // urgent 通道优先取用；queued 双集合按所属通道清理
-    const urgent = queueUrgent.length > 0
-    const id = urgent ? queueUrgent.shift()! : queueBulk.shift()!
-    if (urgent) queuedUrgent.delete(id)
-    else queuedBulk.delete(id)
-    running++
-    run(id)
-      .catch(() => undefined)
-      .finally(() => {
-        running--
-        pump()
-      })
-  }
-}
-
-async function run(id: number): Promise<void> {
+async function runThumb(id: number, stale: () => boolean): Promise<void> {
   const row = getPhotoRow(id)
   if (!row || row.missing) return
-  // 换库检测基准：任务开始时捕获的库代次
-  const gen = generation
   try {
     if (!fs.existsSync(row.path)) throw new Error('file missing')
     let input: string | Uint8Array = row.path
@@ -323,7 +288,7 @@ async function run(id: number): Promise<void> {
       rawExif ? Promise.resolve(rawExif) : readQuickExif(row.path)
     ])
     // 库代次已变（备份导入换库）：本任务基于旧库行，全部写入作废
-    if (gen !== generation) return
+    if (stale()) return
     if (preview) {
       await writePreviewFile(previewPath(id), preview)
       schedulePreviewBudgetCheck()
@@ -339,7 +304,7 @@ async function run(id: number): Promise<void> {
         .keepIccProfile()
     )
     // 编码期间换库的残余窗口：已写出的错位产物随写随清，不污染新库
-    if (gen !== generation) {
+    if (stale()) {
       fs.promises.rm(thumbPath(id), { force: true }).catch(() => undefined)
       if (preview) fs.promises.rm(previewPath(id), { force: true }).catch(() => undefined)
       return
@@ -360,7 +325,7 @@ async function run(id: number): Promise<void> {
   } catch (err) {
     logError('thumb', err)
     // 换库后旧任务的失败不再污染新库的状态位
-    if (gen !== generation) return
+    if (stale()) return
     // 瞬时失败退避重试；耗尽后进入失败态（emit fail → 网格显示错误占位）
     const attempts = thumbRetries.get(id) ?? 0
     if (attempts < THUMB_RETRY_DELAYS.length) {

@@ -111,6 +111,67 @@ export function toggleId(list: number[], id: number): number[] {
   return list.includes(id) ? list.filter((x) => x !== id) : [...list, id]
 }
 
+/* ---------- 筛选 chip 组（O9）：工具栏筛选面板与智能相册编辑器共用 ---------- */
+
+export interface ChipItem {
+  id: number
+  name: string
+  /** 省略表示不渲染色点（如文件夹没有颜色概念） */
+  color?: string | null
+}
+
+/** 一组可多选的筛选 chip：标题 + 可选操作（如「仅未加标签」）+ 选项列表 + 空态 */
+export function ChipGroup({
+  label,
+  action,
+  items,
+  selected,
+  onToggle,
+  disabled,
+  emptyText
+}: {
+  label: React.ReactNode
+  /** 标题右侧附加操作 */
+  action?: React.ReactNode
+  items: readonly ChipItem[]
+  selected: readonly number[]
+  onToggle: (id: number) => void
+  /** 整组禁用（例如勾选「仅未加标签」后标签组不可选） */
+  disabled?: boolean
+  emptyText: string
+}): React.JSX.Element {
+  return (
+    <div>
+      <div className="mb-1.5 flex items-center justify-between">
+        <p className="text-[12px] text-ink3">{label}</p>
+        {action}
+      </div>
+      {items.length ? (
+        <div className="flex max-h-24 flex-wrap gap-1.5 overflow-y-auto pr-1">
+          {items.map((it) => (
+            <button
+              key={it.id}
+              disabled={disabled}
+              onClick={() => onToggle(it.id)}
+              className={chipCls(!disabled && selected.includes(it.id))}
+            >
+              {it.color !== undefined && (
+                <span
+                  className="h-2 w-2 shrink-0 rounded-full border border-black/20"
+                  style={{ background: it.color ?? 'var(--c-ink-3)' }}
+                />
+              )}
+              {it.name}
+            </button>
+          ))}
+        </div>
+      ) : (
+        <p className="text-[11px] text-ink3">{emptyText}</p>
+      )}
+    </div>
+  )
+}
+
 /* ---------- 模态框 ---------- */
 
 /** 弹层栈：Modal 与非 Modal 浮层（右键菜单 / 标签选择器 / 筛选面板）共用。

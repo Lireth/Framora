@@ -19,7 +19,14 @@ const apiMock = vi.hoisted(() => ({
 
 vi.mock('../src/renderer/src/lib/api', () => ({ api: apiMock, onEvent: vi.fn() }))
 
-import { photoIndexOf, useStore } from '../src/renderer/src/store'
+import {
+  emptyFilters,
+  filtersToSmartQuery,
+  hasSmartQueryCondition,
+  photoIndexOf,
+  useStore,
+  type Filters
+} from '../src/renderer/src/store'
 
 function photo(id: number, patch: Partial<PhotoLite> = {}): PhotoLite {
   return {
@@ -194,5 +201,65 @@ describe('提示去重', () => {
     expect(useStore.getState().toasts).toHaveLength(1)
     useStore.getState().toast('success', '保存失败')
     expect(useStore.getState().toasts).toHaveLength(2)
+  })
+})
+
+describe('筛选模型（O9）', () => {
+  const base = (): Filters => ({
+    scope: 'all',
+    scopeId: undefined,
+    ...emptyFilters(),
+    sort: 'taken',
+    dir: 'desc'
+  })
+
+  it('emptyFilters 每次返回独立数组，清除筛选不共享可变引用', () => {
+    const a = emptyFilters()
+    const b = emptyFilters()
+    expect(a).toEqual(b)
+    expect(a.tagIds).not.toBe(b.tagIds)
+    expect(a.folderIds).not.toBe(b.folderIds)
+  })
+
+  it('作用域归属并入组合条件，相机 / 方向条件原样保留', () => {
+    const q = filtersToSmartQuery({
+      ...base(),
+      scope: 'tag',
+      scopeId: 7,
+      keyword: '  写真 ',
+      tagIds: [3],
+      albumIds: [1],
+      folderIds: [2],
+      camera: 'Canon EOS R5',
+      orientation: 'portrait'
+    })
+    expect(q).toEqual({
+      keyword: '写真',
+      camera: 'Canon EOS R5',
+      orientation: 'portrait',
+      sort: 'taken',
+      dir: 'desc',
+      tagIds: [3, 7],
+      albumIds: [1],
+      folderIds: [2]
+    })
+  })
+
+  it('仅未加标签与标签条件互斥：勾选后不再携带 tagIds', () => {
+    const q = filtersToSmartQuery({ ...base(), untagged: true, tagIds: [1, 2] })
+    expect(q.untagged).toBe(true)
+    expect(q.tagIds).toBeUndefined()
+  })
+
+  it('未加标签作用域同样映射为 untagged 条件', () => {
+    expect(filtersToSmartQuery({ ...base(), scope: 'untagged' }).untagged).toBe(true)
+  })
+
+  it('仅有相机 / 方向也算有效条件（此前被误判为空）', () => {
+    expect(hasSmartQueryCondition(filtersToSmartQuery({ ...base(), camera: 'X' }))).toBe(true)
+    expect(
+      hasSmartQueryCondition(filtersToSmartQuery({ ...base(), orientation: 'landscape' }))
+    ).toBe(true)
+    expect(hasSmartQueryCondition(filtersToSmartQuery(base()))).toBe(false)
   })
 })

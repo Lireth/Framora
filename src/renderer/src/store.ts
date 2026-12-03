@@ -9,6 +9,7 @@ import type {
   PhotoQuery,
   PhotoScope,
   SmartAlbumInfo,
+  SmartAlbumQuery,
   TagInfo,
   ThemeMode,
   UndoEntry,
@@ -28,9 +29,9 @@ export interface ScanState {
 
 export type SortKey = 'taken' | 'imported' | 'name' | 'rating' | 'size'
 
-export interface Filters {
-  scope: PhotoScope
-  scopeId: number | undefined
+/** 可清空的筛选字段（关键词 / 日期 / 星级 / 组合筛选）：三处「清除筛选」与
+ *  智能相册条件共用同一份定义（O9），新增维度只需改这里 */
+export interface FilterFields {
   keyword: string
   dateFrom: string
   dateTo: string
@@ -47,8 +48,83 @@ export interface Filters {
   camera: string
   /** 方向筛选（FEAT-20）：'' 为不限 */
   orientation: '' | 'landscape' | 'portrait'
+}
+
+export interface Filters extends FilterFields {
+  scope: PhotoScope
+  scopeId: number | undefined
   sort: SortKey
   dir: 'asc' | 'desc'
+}
+
+/** 空筛选条件：初始状态与各处「清除筛选」共用；每次返回新数组，避免共享可变引用 */
+export function emptyFilters(): FilterFields {
+  return {
+    keyword: '',
+    dateFrom: '',
+    dateTo: '',
+    minRating: 0,
+    tagIds: [],
+    albumIds: [],
+    folderIds: [],
+    untagged: false,
+    camera: '',
+    orientation: '',
+  }
+}
+
+/**
+ * 当前筛选（含作用域归属）→ 智能相册条件（O9）：
+ * 标签/相册/文件夹视图的归属并入同类组合条件，相机与方向条件原样保留。
+ * 此前该映射在侧栏内联实现且遗漏 camera/orientation，导致「保存当前筛选」
+ * 静默丢弃这两项、仅有相机条件时还会被误判为未设置筛选。
+ */
+export function filtersToSmartQuery(s: Filters): SmartAlbumQuery {
+  const q: SmartAlbumQuery = {
+    keyword: s.keyword.trim() || undefined,
+    dateFrom: s.dateFrom || undefined,
+    dateTo: s.dateTo || undefined,
+    minRating: s.minRating || undefined,
+    camera: s.camera || undefined,
+    orientation: s.orientation || undefined,
+    sort: s.sort,
+    dir: s.dir,
+  }
+  // 仅未加标签与标签条件互斥；其余同类条件取并集去重
+  const untagged = s.untagged || s.scope === 'untagged'
+  if (untagged) {
+    q.untagged = true
+  } else {
+    const tagIds = [
+      ...new Set([...s.tagIds, ...(s.scope === 'tag' && s.scopeId ? [s.scopeId] : [])]),
+    ]
+    if (tagIds.length) q.tagIds = tagIds
+  }
+  const albumIds = [
+    ...new Set([...s.albumIds, ...(s.scope === 'album' && s.scopeId ? [s.scopeId] : [])]),
+  ]
+  if (albumIds.length) q.albumIds = albumIds
+  const folderIds = [
+    ...new Set([...s.folderIds, ...(s.scope === 'folder' && s.scopeId ? [s.scopeId] : [])]),
+  ]
+  if (folderIds.length) q.folderIds = folderIds
+  return q
+}
+
+/** 条件是否至少包含一项（空条件不允许保存为智能相册） */
+export function hasSmartQueryCondition(q: SmartAlbumQuery): boolean {
+  return !!(
+    q.keyword ||
+    q.dateFrom ||
+    q.dateTo ||
+    q.minRating ||
+    q.tagIds?.length ||
+    q.albumIds?.length ||
+    q.folderIds?.length ||
+    q.untagged ||
+    q.camera ||
+    q.orientation
+  )
 }
 
 /** 缩略图事件覆盖（OPT-41）：事件状态按 id 存放于独立切片，photos 数组不再因
@@ -281,16 +357,7 @@ export const useStore = create<AppState>((set, get) => ({
   resolvedTheme: 'dark',
   scope: 'all',
   scopeId: undefined,
-  keyword: '',
-  dateFrom: '',
-  dateTo: '',
-  minRating: 0,
-  tagIds: [],
-  albumIds: [],
-  folderIds: [],
-  untagged: false,
-  camera: '',
-  orientation: '',
+  ...emptyFilters(),
   sort: 'taken',
   dir: 'desc',
   folders: [],

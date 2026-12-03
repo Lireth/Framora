@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { AlertTriangle, Check, FolderPlus, ImageOff, SearchX } from 'lucide-react'
-import { useStore } from '../store'
+import { emptyFilters, useStore } from '../store'
 import { thumbUrl } from '../lib/format'
 import { cn, type MenuItem } from './ui'
 import { useContextMenu } from './useContextMenu'
@@ -274,20 +274,7 @@ function EmptyState(): React.JSX.Element {
       </p>
       {(keyword || hasFilter) && (
         <button
-          onClick={() =>
-            useStore.getState().setFilter({
-              keyword: '',
-              dateFrom: '',
-              dateTo: '',
-              minRating: 0,
-              tagIds: [],
-              albumIds: [],
-              folderIds: [],
-              untagged: false,
-              camera: '',
-              orientation: ''
-            })
-          }
+          onClick={() => useStore.getState().setFilter(emptyFilters())}
           className="rounded-md border border-line px-3 py-1.5 text-xs text-ink2 hover:bg-hover hover:text-ink"
         >
           清除搜索与筛选

@@ -3,6 +3,7 @@ import { Clock, FilePlus, FolderPlus, Grid3x3, Info, LayoutGrid, Search, Sliders
 import { emptyFilters, useStore, type SortKey } from '../store'
 import { api } from '../lib/api'
 import { emptyTrashAction, importFilesAction, importFolderAction, selectRedundantAction } from '../lib/actions'
+import { DuplicateReviewDialog } from './DuplicateReviewDialog'
 import { SORT_OPTIONS } from '@shared/formats'
 import {
   chipCls,
@@ -270,6 +271,7 @@ export function Toolbar(): React.JSX.Element {
   const [filterOpen, setFilterOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [emptyTrashOpen, setEmptyTrashOpen] = useState(false)
+  const [reviewOpen, setReviewOpen] = useState(false)
   const searchRef = useRef<HTMLDivElement>(null)
   const debounced = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -415,6 +417,14 @@ export function Toolbar(): React.JSX.Element {
           >
             保留最早
           </button>
+          <span className="h-5 w-px bg-line" />
+          <button
+            onClick={() => setReviewOpen(true)}
+            title="逐组复核：一簇一屏，点选要保留的一张，其余移入回收站"
+            className="h-8 px-2.5 text-[12px] text-ink2 hover:bg-hover hover:text-ink"
+          >
+            逐组复核
+          </button>
         </div>
       )}
 
@@ -474,6 +484,12 @@ export function Toolbar(): React.JSX.Element {
         <FolderPlus size={14} />
         导入文件夹
       </button>
+
+      <DuplicateReviewDialog
+        open={reviewOpen}
+        source={scope === 'exact' ? 'exact' : 'phash'}
+        onClose={() => setReviewOpen(false)}
+      />
 
       <ConfirmDialog
         open={emptyTrashOpen}

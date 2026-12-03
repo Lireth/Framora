@@ -1237,3 +1237,47 @@ describe('批量元数据（FEAT-26）', () => {
     expect(db.getPhotoRecord(a)?.taken_at).toBeNull()
   })
 })
+
+describe('逐组复核（F4）', () => {
+  it('返回完整成员行与推荐保留项（体积最大优先），按簇分页且 total 为簇数', async () => {
+    const f = newFolder('C:\\pics')
+    const a = seed(f, 'ra', { size: 100 })
+    const b = seed(f, 'rb', { size: 900 })
+    const c = seed(f, 'rc', { size: 300 })
+    const d = seed(f, 'rd', { size: 10 }) // 单张不成簇
+    db.setPhotoContentHash(a, 'h1')
+    db.setPhotoContentHash(b, 'h1')
+    db.setPhotoContentHash(c, 'h1')
+    db.setPhotoContentHash(d, 'h2')
+
+    const page = await db.duplicateReviewPage('exact', 0, 100)
+    expect(page.total).toBe(1)
+    expect(page.clusters).toHaveLength(1)
+    expect(page.clusters[0].keeper).toBe(b)
+    expect(page.clusters[0].photos.map((p) => p.id)).toEqual([a, b, c])
+    // 复核瓦片直接取缩略图：行必须带 thumb 字段（不是精简行）
+    expect(page.clusters[0].photos[0].thumb_ts).toBeTypeOf('number')
+
+    // 翻页越过末尾：无簇但总数仍为 1
+    const empty = await db.duplicateReviewPage('exact', 1, 100)
+    expect(empty.total).toBe(1)
+    expect(empty.clusters).toEqual([])
+  })
+
+  it('多簇时按簇分页，只返回当前页的簇', async () => {
+    const f = newFolder('C:\\pics')
+    const a1 = seed(f, 'pa1', { size: 10 })
+    const a2 = seed(f, 'pa2', { size: 20 })
+    const b1 = seed(f, 'pb1', { size: 30 })
+    const b2 = seed(f, 'pb2', { size: 40 })
+    db.setPhotoContentHash(a1, 'x1')
+    db.setPhotoContentHash(a2, 'x1')
+    db.setPhotoContentHash(b1, 'x2')
+    db.setPhotoContentHash(b2, 'x2')
+
+    const page = await db.duplicateReviewPage('exact', 0, 1)
+    expect(page.total).toBe(2)
+    expect(page.clusters).toHaveLength(1)
+    expect(page.clusters[0].photos.map((p) => p.id)).toEqual([a1, a2])
+  })
+})

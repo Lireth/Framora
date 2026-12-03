@@ -3,6 +3,7 @@ import path from 'node:path'
 import {
   findOwnerFolder,
   parsePresets,
+  pickKeeper,
   sanitizeAdjustments,
   selectRedundantRows,
   type RedundantRow,
@@ -116,6 +117,30 @@ describe('findOwnerFolder', () => {
   it('库外路径返回 null', () => {
     expect(findOwnerFolder(path.resolve('D:/other/a.jpg'), folders)).toBeNull()
     expect(findOwnerFolder(path.resolve('C:/library/a.jpg'), [])).toBeNull()
+  })
+})
+
+describe('pickKeeper（F4 逐组复核的推荐保留项）', () => {
+  it('best 取体积最大；oldest 取最早导入', () => {
+    const rows = [
+      { id: 1, size: 50, imported_at: 100 },
+      { id: 2, size: 100, imported_at: 900 },
+    ]
+    expect(pickKeeper(rows, 'best').id).toBe(2)
+    expect(pickKeeper(rows, 'oldest').id).toBe(1)
+  })
+
+  it('best 体积并列时取更早导入，再并列取 id 小者', () => {
+    const sameSize = [
+      { id: 3, size: 100, imported_at: 500 },
+      { id: 4, size: 100, imported_at: 200 },
+    ]
+    expect(pickKeeper(sameSize, 'best').id).toBe(4)
+    const sameAll = [
+      { id: 6, size: 100, imported_at: 200 },
+      { id: 5, size: 100, imported_at: 200 },
+    ]
+    expect(pickKeeper(sameAll, 'best').id).toBe(5)
   })
 })
 

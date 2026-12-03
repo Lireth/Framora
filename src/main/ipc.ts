@@ -428,6 +428,16 @@ export function registerIpc(): void {
     return { ids, clusters: clusters.length }
   })
 
+  /**
+   * 逐组复核数据（F4）：按簇分页返回成员照片与推荐保留项。
+   * 每簇默认推荐「保留最佳」，渲染层只负责用户覆盖，不重复实现取舍规则。
+   */
+  handle(
+    'duplicates:review',
+    (_e, source: 'phash' | 'exact' = 'phash', offset = 0, limit = 100) =>
+      db.duplicateReviewPage(source === 'exact' ? 'exact' : 'phash', offset, limit),
+  )
+
   /** 相似度阈值（汉明距离上限）：保存设置并置脏聚类缓存，下次查询按新阈值重算 */
   handle('duplicates:setThreshold', (_e, v: number) => {
     if (!Number.isFinite(v)) return db.phashThreshold()

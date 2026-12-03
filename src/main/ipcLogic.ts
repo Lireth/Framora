@@ -69,6 +69,21 @@ export interface RedundantRow {
 }
 
 /**
+ * 组内保留项：best=体积最大优先、其次最早导入；oldest=最早导入优先；并列取 id 小者。
+ * 抽为独立函数（F4）：批量选择冗余与逐组复核的推荐保留项共用同一规则。
+ */
+export function pickKeeper<T extends RedundantRow>(
+  members: readonly T[],
+  mode: 'best' | 'oldest'
+): T {
+  return members.reduce((a, b) => {
+    if (mode === 'best' && b.size !== a.size) return b.size > a.size ? b : a
+    if (b.imported_at !== a.imported_at) return b.imported_at < a.imported_at ? b : a
+    return b.id < a.id ? b : a
+  })
+}
+
+/**
  * 重复簇治理：每簇保留一张，返回其余冗余 id（按簇顺序）。
  * best=体积最大优先、其次最早导入；oldest=最早导入优先；并列取 id 小者。
  * 簇内的失效 id（聚类后已被彻底删除）跳过；有效成员不足 2 个的簇不产生冗余。
@@ -84,11 +99,7 @@ export function selectRedundantRows(
       .map((id) => byId.get(id))
       .filter((r): r is RedundantRow => r !== undefined)
     if (members.length < 2) continue
-    const keeper = members.reduce((a, b) => {
-      if (mode === 'best' && b.size !== a.size) return b.size > a.size ? b : a
-      if (b.imported_at !== a.imported_at) return b.imported_at < a.imported_at ? b : a
-      return b.id < a.id ? b : a
-    })
+    const keeper = pickKeeper(members, mode)
     for (const r of members) if (r.id !== keeper.id) redundant.push(r.id)
   }
   return redundant

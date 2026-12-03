@@ -23,6 +23,7 @@ import type {
   UpdateCheckResult,
   UpdateState,
   QueryResult,
+  ReviewPage,
   SmartAlbumInfo,
   SmartAlbumQuery,
   StorageEnforceResult,
@@ -111,6 +112,9 @@ export const api = {
   ): Promise<{ ids: number[]; clusters: number }> =>
     call('duplicates:selectRedundant', mode, source),
   setPhashThreshold: (v: number): Promise<number> => call('duplicates:setThreshold', v),
+  /** 逐组复核（F4）：按簇分页返回成员与推荐保留项 */
+  reviewDuplicates: (source: 'phash' | 'exact', offset = 0, limit = 100): Promise<ReviewPage> =>
+    call('duplicates:review', source, offset, limit),
 
   queryPhotos: (q: PhotoQuery): Promise<QueryResult> => call('photos:query', q),
   queryPhotoIds: (q: PhotoQuery): Promise<number[]> => call('photos:queryIds', q),

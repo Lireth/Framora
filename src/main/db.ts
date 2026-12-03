@@ -3,6 +3,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { app, dialog } from 'electron'
 import { computePhashClusters } from './phashCluster'
+import { pickKeeper } from './ipcLogic'
 import { logError } from './log'
 import type {
   AlbumInfo,
@@ -14,6 +15,8 @@ import type {
   PhotoQuery,
   PhotoRecord,
   QueryResult,
+  ReviewCluster,
+  ReviewPage,
   SmartAlbumInfo,
   SmartAlbumQuery,
   TagInfo,
@@ -2161,6 +2164,41 @@ export function exactDuplicatePhotoIds(): number[] {
 /** 按簇顺序查询精确重复照片（支持分页） */
 export function queryExactDuplicates(q: { limit?: number; offset?: number }): QueryResult {
   return queryByOrderedIds(exactDuplicatePhotoIds(), q.limit, q.offset)
+}
+
+/**
+ * 逐组复核分页（F4）：返回每簇的完整照片行与「保留最佳」推荐项。
+ * 按簇分页（offset/limit 以簇为单位），避免把数千簇一次性推给渲染层。
+ */
+export async function duplicateReviewPage(
+  source: 'phash' | 'exact',
+  offset = 0,
+  limit = 100
+): Promise<ReviewPage> {
+  const all = source === 'exact' ? exactDuplicateClusters() : await duplicateClusters()
+  const from = Math.max(0, Math.floor(offset))
+  const take = Math.min(Math.max(1, Math.floor(limit)), 500)
+  const page = all.slice(from, from + take)
+  const ids = page.flat().filter((id) => Number.isInteger(id) && id > 0)
+  const byId = new Map<number, PhotoLite>()
+  chunkedIn(ids, (chunk, ph) => {
+    for (const p of stmt(`SELECT ${PHOTO_LITE_COLS} FROM photos p WHERE p.id IN (${ph})`).all(
+      chunk,
+    ) as PhotoLite[]) {
+      byId.set(p.id, p)
+    }
+    return []
+  })
+  const clusters: ReviewCluster[] = []
+  for (const clusterIds of page) {
+    const photos = clusterIds
+      .map((id) => byId.get(id))
+      .filter((p): p is PhotoLite => p !== undefined)
+    // 簇计算与查询之间被删除的行会让成员少于 2：不再作为复核组展示
+    if (photos.length < 2) continue
+    clusters.push({ keeper: pickKeeper(photos, 'best').id, photos })
+  }
+  return { clusters, total: all.length }
 }
 
 /* ---------- 批量元数据（FEAT-26） ---------- */

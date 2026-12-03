@@ -247,6 +247,19 @@ export interface LibrarySummary {
   stats: LibraryStats
 }
 
+/** 逐组复核的一个重复簇（F4）：成员照片 + 主进程按「保留最佳」算出的推荐保留项 */
+export interface ReviewCluster {
+  /** 推荐保留的照片 id（与 members 顺序无关） */
+  keeper: number
+  photos: PhotoLite[]
+}
+
+/** 逐组复核分页结果（F4）：clusters 为当前页，total 为簇总数 */
+export interface ReviewPage {
+  clusters: ReviewCluster[]
+  total: number
+}
+
 /** 批量元数据补丁（FEAT-26）：字段缺省表示不修改；null 表示清空 */
 export interface BatchMetaPatch {
   title?: string | null
@@ -498,6 +511,7 @@ export const IPC_CHANNELS = [
   'undo:perform',
   'duplicates:selectRedundant',
   'duplicates:setThreshold',
+  'duplicates:review',
   'photos:query',
   'photos:geo',
   'photos:queryIds',

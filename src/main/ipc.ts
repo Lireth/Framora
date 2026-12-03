@@ -23,6 +23,7 @@ import {
   waitForScansIdle,
 } from './scanner'
 import {
+  backupsDir,
   bumpThumbGeneration,
   cleanupOrphanThumbs,
   clearThumbQueue,
@@ -479,8 +480,11 @@ export function registerIpc(): void {
     ]
     let src = row.path
     if (!fs.existsSync(src)) {
-      const backup = await findLatestBackup(id)
-      if (backup) src = backup
+      // 源文件缺失时用「绑定当前路径」的最新备份解析 EXIF：复用 listBackups 的路径哈希
+      // 身份校验与时间倒序（O3）——此前按 id 前缀 + 字典序取第一个，重命名或换库错位后
+      // 会拿别的照片的备份解析出错误元数据
+      const latest = (await listBackups(id))[0]
+      if (latest) src = path.join(backupsDir(), latest.name)
     }
     // EXIF 解析按 源文件+mtime 缓存，避免重复查看时反复解析大文件
     const cacheKey = `${src}|${row.mtime}`
@@ -931,16 +935,4 @@ function pushPair(pairs: MetaPair[], label: string, value: unknown): void {
 function formatShutter(sec: number): string {
   if (sec >= 1) return `${sec}s`
   return `1/${Math.round(1 / sec)}s`
-}
-
-async function findLatestBackup(id: number): Promise<string | null> {
-  const dir = path.join(app.getPath('userData'), 'backups')
-  try {
-    const names = (await fs.promises.readdir(dir)).filter((n) => n.startsWith(`${id}-`))
-    if (!names.length) return null
-    names.sort((a, b) => b.localeCompare(a))
-    return path.join(dir, names[0])
-  } catch {
-    return null
-  }
 }

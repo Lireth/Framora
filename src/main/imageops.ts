@@ -2,7 +2,14 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { createHash } from 'node:crypto'
 import sharp from 'sharp'
-import { getPhotoRow, getSetting, listPhotoRowsByIds, updatePhotoFileFields, updatePhotoMeta } from './db'
+import {
+  getPhotoRow,
+  getSetting,
+  listPhotoRowsByIds,
+  setThumbStatus,
+  updatePhotoFileFields,
+  updatePhotoMeta,
+} from './db'
 import { backupsDir, enqueueThumb, previewPath } from './thumbs'
 import { extractRawPreview } from './rawPreview'
 import { broadcastExport } from './scanner'
@@ -810,6 +817,9 @@ export async function saveEdits(
   const st = await fs.promises.stat(row.path)
   updatePhotoFileFields(id, { size: st.size, mtime: Math.round(st.mtimeMs) })
   updatePhotoMeta(id, { orientation: 0, flip_h: 0, flip_v: 0 })
+  // 先把缩略图状态落库为 0 再入队（O4）：缩略图 URL 以 thumb_ts 作 immutable 缓存戳，
+  // 若进程在重建完成前退出，状态仍为 1 会让陈旧缩略图永久固化——置 0 后由启动续跑补齐
+  setThumbStatus(id, 0)
   enqueueThumb(id)
   scheduleBackupBudgetCheck()
 }
@@ -888,5 +898,7 @@ export async function revertEdits(id: number, backupName?: string): Promise<void
   const st = await fs.promises.stat(row.path)
   updatePhotoFileFields(id, { size: st.size, mtime: Math.round(st.mtimeMs), missing: 0 })
   updatePhotoMeta(id, { orientation: 0, flip_h: 0, flip_v: 0 })
+  // 与 saveEdits 同款：状态置 0 再入队，崩溃窗口内不会留下与新内容不符的旧缩略图（O4）
+  setThumbStatus(id, 0)
   enqueueThumb(id)
 }

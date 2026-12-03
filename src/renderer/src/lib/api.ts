@@ -44,8 +44,29 @@ declare global {
   }
 }
 
+/**
+ * Electron 把 `ipcRenderer.invoke` 的拒绝统一包装为
+ * `Error invoking remote method '<channel>': Error: <主进程原文>`。
+ * 主进程的抛错文案本就是可直接展示的中文（如「标签不存在或已删除」），
+ * 这里剥离包装前缀，避免 toast / 错误态出现半截英文技术串。
+ */
+const IPC_ERROR_PREFIX = /^Error invoking remote method '[^']*':\s*(?:Error:\s*)?/
+
+function unwrapIpcError(err: unknown): Error {
+  const e = err instanceof Error ? err : new Error(String(err))
+  if (IPC_ERROR_PREFIX.test(e.message)) {
+    const clean = e.message.replace(IPC_ERROR_PREFIX, '')
+    // 同步修正 stack 首行，保留堆栈其余帧便于排查
+    if (e.stack) e.stack = e.stack.replace(e.message, clean)
+    e.message = clean
+  }
+  return e
+}
+
 const call = <T>(channel: string, ...args: unknown[]): Promise<T> =>
-  window.framora.invoke(channel, ...args) as Promise<T>
+  (window.framora.invoke(channel, ...args) as Promise<T>).catch((err: unknown) => {
+    throw unwrapIpcError(err)
+  })
 
 export const api = {
   info: (): Promise<AppInfo> => call('app:info'),

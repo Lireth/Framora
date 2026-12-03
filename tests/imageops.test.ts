@@ -17,6 +17,7 @@ vi.mock('../src/main/db', () => ({
   // OPT-43：migrateLegacyEditBackups 改经批量取行判定行存在性，与 getPhotoRow 同源
   listPhotoRowsByIds: (ids: number[]) =>
     ids.map((id) => rows.get(id)).filter((r) => r !== undefined),
+  setThumbStatus: vi.fn(),
   updatePhotoFileFields: vi.fn(),
   updatePhotoMeta: vi.fn()
 }))
@@ -40,6 +41,7 @@ import {
   migrateLegacyEditBackups
 } from '../src/main/imageops'
 import { previewPath } from '../src/main/thumbs'
+import { setThumbStatus } from '../src/main/db'
 import exifr from 'exifr'
 import type { ExportOptions } from '@shared/types'
 
@@ -409,6 +411,19 @@ describe('编辑写回原子性（O2 回归）', () => {
     const editedBackup = backups.find((b) => b.ts > 0 && b.size > 0 && b.name !== backups[backups.length - 1].name)
     await revertEdits(710, editedBackup!.name)
     expect(readFileSync(path.join(srcDir, 'revert-roundtrip.jpg'))).toEqual(editedBytes)
+  })
+})
+
+describe('编辑后缩略图状态（O4 回归）', () => {
+  it('写回与恢复都把 thumb_status 置 0，崩溃窗口内不会固化陈旧缩略图', async () => {
+    rows.clear()
+    await makeExifJpeg('thumb-reset.jpg')
+    addRow({ id: 720, file: 'thumb-reset.jpg' })
+    await saveEdits(720, { brightness: 5 })
+    expect(setThumbStatus).toHaveBeenCalledWith(720, 0)
+    vi.mocked(setThumbStatus).mockClear()
+    await revertEdits(720)
+    expect(setThumbStatus).toHaveBeenCalledWith(720, 0)
   })
 })
 

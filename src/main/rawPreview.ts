@@ -1,18 +1,21 @@
 /**
  * RAW 全尺寸嵌入预览提取：
- * - 通用扫描文件内完整的 JPEG 嵌入段（CR2/NEF 的 JpgFromRaw、ARW/DNG 的 PreviewImage 等
- *   格式各异且 exifr 未提供统一提取 API，字节级扫描为格式无关方案）
+ * - 快路径（TIFF 系容器：CR2/NEF/ARW/DNG/PEF 等）：解析 IFD 链中登记的预览段偏移/长度，
+ *   用文件句柄只读取所需区间——读盘量从「整文件」降到「头部 + IFD 块 + 1–2 个预览段」
+ * - 回退路径（CR3/RAF 等非常规容器或标签缺失）：扫描文件内完整的 JPEG 嵌入段
+ *   （CR2/NEF 的 JpgFromRaw、ARW/DNG 的 PreviewImage 等格式各异且 exifr 未提供统一提取 API）
  * - 相比仅取 IFD1 缩略图（exifr.thumbnail，部分机型仅 160px 级），查看器画质跨档提升
  * - 预览分档（P1/OPT-12）：最大段用于查看器/导出，≥128KB 的最小段用于缩略图——
  *   512px 缩略图无需解码 8000×5000 级全尺寸预览，解码像素量差 4–100 倍
  * - 扫描不到有效大图时回退 exifr 嵌入缩略图（与旧行为一致）
- * - 大文件读取以 2 路受限并发执行：峰值内存 2×RAW 文件大小可控，
- *   相比旧版全局串行链不再使 thumbs 的 6 并发队列退化为 1
+ * - 大文件读取以 2 路受限并发执行：快路径峰值内存仅为预览段大小；回退路径为临时行为，
+ *   峰值受 2 路并发约束（相比旧版全局串行链不再使 thumbs 的 6 并发队列退化为 1）
  *
  * JPEG 结构事实：熵编码段内 FF 会被 0x00 填充转义，真实标记不会出现在数据段中，
  * 故 SOI(FFD8FF)/EOI(FFD9) 字节匹配可靠；预览 EXIF 段内嵌的缩略图 JPEG 通过嵌套跳过处理。
  */
 import fs from 'node:fs'
+import type { FileHandle } from 'node:fs/promises'
 import exifr from 'exifr'
 
 const SOI = Buffer.from([0xff, 0xd8, 0xff])
@@ -80,6 +83,199 @@ export function findLargestJpeg(buf: Buffer): Buffer | null {
   return segs.length ? segs[segs.length - 1] : null
 }
 
+/* ---------- TIFF 系容器的定点读取（快路径） ---------- */
+
+/** TIFF 标签：预览段偏移/长度、单 strip JPEG 与 SubIFD 指针（TIFF 系 RAW 通用） */
+const TAG_STRIP_OFFSETS = 0x0111
+const TAG_STRIP_BYTE_COUNTS = 0x0117
+const TAG_COMPRESSION = 0x0103
+const TAG_SUB_IFDS = 0x014a
+const TAG_JPEG_OFFSET = 0x0201
+const TAG_JPEG_LENGTH = 0x0202
+/** TIFF 压缩方式 6 = 旧式 JPEG：CR2/NEF/ARW 以单 strip JPEG 存放预览图 */
+const COMPRESSION_OLD_JPEG = 6
+/** IFD 遍历上限：防御环形指针与异常容器 */
+const MAX_IFDS = 16
+const MAX_IFD_ENTRIES = 512
+/** 单个预览段的读取上限：异常标签（指向整块 RAW 数据）时放弃快路径，回退整文件扫描 */
+const MAX_SPAN_BYTES = 64 * 1024 * 1024
+
+interface PreviewSpan {
+  offset: number
+  length: number
+}
+
+interface IfdEntry {
+  type: number
+  count: number
+  /** 4 字节值字段按 SHORT 解释（Compression 等） */
+  u16: number
+  /** 4 字节值字段按 LONG 解释；count > 1 时为数组偏移 */
+  u32: number
+}
+
+async function readRange(fh: FileHandle, offset: number, length: number): Promise<Buffer> {
+  const buf = Buffer.alloc(length)
+  const { bytesRead } = await fh.read(buf, 0, length, offset)
+  return bytesRead === length ? buf : buf.subarray(0, bytesRead)
+}
+
+/**
+ * 收集 TIFF IFD 链（IFD0/IFD1/SubIFD）中登记的 JPEG 预览段：
+ * 只读头部与 IFD 区块（每块数 KB 级），不读取预览像素本身。
+ * 非 TIFF（自定义 magic / CR3/RAF）或标签缺失、异常时返回空数组，由调用方回退整文件扫描。
+ */
+async function tiffPreviewSpans(fh: FileHandle, fileSize: number): Promise<PreviewSpan[]> {
+  const header = await readRange(fh, 0, 8)
+  if (header.length < 8) return []
+  const littleEndian =
+    header[0] === 0x49 && header[1] === 0x49
+      ? true
+      : header[0] === 0x4d && header[1] === 0x4d
+        ? false
+        : null
+  if (littleEndian === null) return []
+  const u16 = (b: Buffer, o: number): number =>
+    littleEndian ? b.readUInt16LE(o) : b.readUInt16BE(o)
+  const u32 = (b: Buffer, o: number): number =>
+    littleEndian ? b.readUInt32LE(o) : b.readUInt32BE(o)
+  // 仅标准 TIFF（magic 42）；ORF/RW2 的自定义 magic 与 CR3/RAF 交由整文件扫描回退
+  if (u16(header, 2) !== 42) return []
+
+  const queue: number[] = [u32(header, 4)]
+  const visited = new Set<number>()
+  const spans: PreviewSpan[] = []
+  const pushSpan = (offset: number, length: number): void => {
+    if (!Number.isInteger(offset) || !Number.isInteger(length)) return
+    if (offset < 8 || length < MIN_PREVIEW_BYTES || length > MAX_SPAN_BYTES) return
+    if (offset + length > fileSize) return
+    spans.push({ offset, length })
+  }
+
+  while (queue.length && visited.size < MAX_IFDS) {
+    const ifdOffset = queue.shift() as number
+    if (!Number.isInteger(ifdOffset) || ifdOffset < 8 || ifdOffset + 2 > fileSize) continue
+    if (visited.has(ifdOffset)) continue
+    visited.add(ifdOffset)
+
+    const countBuf = await readRange(fh, ifdOffset, 2)
+    if (countBuf.length < 2) continue
+    const count = u16(countBuf, 0)
+    if (count <= 0 || count > MAX_IFD_ENTRIES) continue
+    const blockLen = count * 12 + 4
+    if (ifdOffset + 2 + blockLen > fileSize) continue
+    const block = await readRange(fh, ifdOffset + 2, blockLen)
+    if (block.length < blockLen) continue
+
+    const entries = new Map<number, IfdEntry>()
+    for (let i = 0; i < count; i++) {
+      const o = i * 12
+      entries.set(u16(block, o), {
+        type: u16(block, o + 2),
+        count: u32(block, o + 4),
+        u16: u16(block, o + 8),
+        u32: u32(block, o + 8),
+      })
+    }
+    // IFD 链下一项
+    const next = u32(block, count * 12)
+    if (next) queue.push(next)
+    // SubIFD 指针：单条（type IFD 或 count=1）内联，多条为偏移数组（通常 ≤8 条）
+    const sub = entries.get(TAG_SUB_IFDS)
+    if (sub && sub.count > 0) {
+      if (sub.count === 1 || sub.type === 13) queue.push(sub.u32)
+      else if (sub.count <= 8) {
+        const arr = await readRange(fh, sub.u32, sub.count * 4)
+        for (let i = 0; i + 4 <= arr.length; i += 4) queue.push(u32(arr, i))
+      }
+    }
+    // 预览候选 ①：JPEGInterchangeFormat(Offset) + Length
+    const jpegOffset = entries.get(TAG_JPEG_OFFSET)
+    const jpegLength = entries.get(TAG_JPEG_LENGTH)
+    if (jpegOffset && jpegLength) pushSpan(jpegOffset.u32, jpegLength.u32)
+    // 预览候选 ②：单 strip 旧式 JPEG（CR2/NEF/ARW 的预览图）；多 strip 不在此处理
+    const compression = entries.get(TAG_COMPRESSION)
+    const stripOffsets = entries.get(TAG_STRIP_OFFSETS)
+    const stripLengths = entries.get(TAG_STRIP_BYTE_COUNTS)
+    if (
+      compression?.u16 === COMPRESSION_OLD_JPEG &&
+      stripOffsets &&
+      stripLengths &&
+      stripOffsets.count === 1 &&
+      stripLengths.count === 1
+    ) {
+      pushSpan(
+        stripOffsets.type === 3 ? stripOffsets.u16 : stripOffsets.u32,
+        stripLengths.type === 3 ? stripLengths.u16 : stripLengths.u32,
+      )
+    }
+  }
+  return spans
+}
+
+/** 读取并校验单个预览段：必须为完整 JPEG（SOI 可信 + 找到匹配 EOI），返回裁到 EOI 的副本 */
+async function readJpegSpan(fh: FileHandle, span: PreviewSpan): Promise<Buffer | null> {
+  const raw = await readRange(fh, span.offset, span.length)
+  if (raw.length < MIN_PREVIEW_BYTES || !plausibleJpegStart(raw, 0)) return null
+  const end = findJpegEnd(raw, 0)
+  if (end < 0) return null
+  // 与父缓冲（仅本段区间）共享视图即可：段外数据本就不在本缓冲内
+  return raw.subarray(0, end + 2)
+}
+
+/**
+ * 快路径：按 TIFF 登记的偏移只读取「最大段 + 中档段」两个区间。
+ * 标签只给出缩略图级小块（< 中档下限）时返回 null，交由整文件扫描确认是否存在更大的
+ * 未登记预览——保证与旧实现相比不会把查看器画质降到 160px 缩略图。
+ */
+async function extractTaggedPair(
+  filePath: string,
+  fileSize: number,
+  needMid: boolean,
+): Promise<{ largest: Buffer; mid: Buffer } | null> {
+  let fh: FileHandle
+  try {
+    fh = await fs.promises.open(filePath, 'r')
+  } catch {
+    return null
+  }
+  try {
+    const spans = await tiffPreviewSpans(fh, fileSize)
+    if (!spans.length) return null
+    // 多个标签可能登记同一段（如 IFD0 与 SubIFD 重复），按偏移+长度去重后只读一次
+    const unique = new Map<string, PreviewSpan>()
+    for (const s of spans) unique.set(`${s.offset}:${s.length}`, s)
+    const ascending = [...unique.values()].sort((a, b) => a.length - b.length)
+    let largestSpan: PreviewSpan | null = null
+    let largest: Buffer | null = null
+    for (let i = ascending.length - 1; i >= 0; i--) {
+      const seg = await readJpegSpan(fh, ascending[i])
+      if (seg) {
+        largestSpan = ascending[i]
+        largest = seg
+        break
+      }
+    }
+    if (!largest || largest.length < MID_PREVIEW_MIN_BYTES) return null
+    // 查看器预览重建只需要最大段：不再额外读取中档段
+    if (!needMid) return { largest, mid: largest }
+    // 中档 = 升序候选中首个 ≥128KB 的段；即最大段时共享同一副本（与扫描路径语义一致）
+    let mid: Buffer = largest
+    for (const span of ascending) {
+      if (span.length < MID_PREVIEW_MIN_BYTES) continue
+      if (span === largestSpan) break
+      const seg = await readJpegSpan(fh, span)
+      if (seg) {
+        mid = seg
+        break
+      }
+    }
+    return { largest, mid }
+  } finally {
+    await fh.close()
+  }
+}
+
 /* ---------- 轻量 EXIF 提取（原 thumbs.readExifQuick，OPT-45 迁入） ---------- */
 
 /** 缩略图管线的轻量 EXIF：拍摄时间 + GPS 坐标 + 相机型号（同一解析趟，避免重复读盘） */
@@ -90,9 +286,19 @@ export interface ExifQuick {
   camera: string | null
 }
 
-/** 接受路径或缓冲：RAW 路径传整块文件缓冲（在提取闸内解析后立即释放，OPT-45） */
-export async function readQuickExif(src: string | Uint8Array): Promise<ExifQuick> {
+/** 接受路径或缓冲：路径输入走 exifr 分块读取（默认仅数百 KB），缓冲输入沿用整块解析 */
+export interface QuickExifOptions {
+  /** 放大 exifr 分块读取范围：RAW 的 IFD/GPS 段落可能位于文件前段较深处，
+   *  默认 ~200KB 上限可能漏标签；放大后仍远小于整文件（2MB 首块 + 4×1MB 追加） */
+  deepChunks?: boolean
+}
+
+export async function readQuickExif(
+  src: string | Uint8Array,
+  opts: QuickExifOptions = {},
+): Promise<ExifQuick> {
   const out: ExifQuick = { takenAt: null, lat: null, lon: null, camera: null }
+  const deep = opts.deepChunks === true && typeof src === 'string'
   try {
     const d = await exifr.parse(src, {
       tiff: true,
@@ -100,7 +306,8 @@ export async function readQuickExif(src: string | Uint8Array): Promise<ExifQuick
       gps: true,
       xmp: false,
       icc: false,
-      iptc: false
+      iptc: false,
+      ...(deep ? { firstChunkSize: 2 * 1024 * 1024, chunkSize: 1024 * 1024, chunkLimit: 4 } : {})
     })
     const raw = d?.DateTimeOriginal ?? d?.CreateDate ?? d?.ModifyDate
     if (raw instanceof Date && !isNaN(raw.getTime())) out.takenAt = raw.getTime()
@@ -153,18 +360,27 @@ function releaseExtractSlot(): void {
 
 /** RAW 预览分档提取结果 */
 export interface RawPreviewPair {
-  /** 最大嵌入预览：查看器显示源 / 导出转码源，落盘为 .preview.jpg（独立副本，不引用文件缓冲） */
+  /** 最大嵌入预览：查看器显示源 / 导出转码源，落盘为 .preview.jpg */
   largest: Buffer | null
   /** 中档预览：缩略图解码源；无更小候选时与 largest 共享同一副本 */
   mid: Buffer | null
-  /** 轻量 EXIF（拍摄时间/GPS/相机）：从完整 RAW 缓冲解析——嵌入预览段未必内嵌 EXIF 块；
-   *  解析在提取闸内完成，整块 RAW 缓冲随即释放 */
+  /** 轻量 EXIF（拍摄时间/GPS/相机）：快路径走 exifr 分块读取，
+   *  回退路径从整块 RAW 缓冲解析——嵌入预览段未必内嵌 EXIF 块 */
   exif: ExifQuick
 }
 
-/** RAW 文件缓冲读取后立即解析：JPEG 嵌入段是文件缓冲的 subarray 视图，视图会把
- *  整块 RAW（50–200MB）钉在内存直到缩略图编码完成（OPT-45），此处复制脱离父缓冲 */
-async function extractPair(filePath: string): Promise<RawPreviewPair> {
+/**
+ * 提取策略：TIFF 系容器走定点读取（头部 + IFD + 1–2 个预览段）；
+ * 其余容器（CR3/RAF/自定义 magic）或标签异常时回退整文件扫描，行为与旧实现一致。
+ */
+async function extractPair(filePath: string, needMid: boolean): Promise<RawPreviewPair> {
+  const stat = await fs.promises.stat(filePath)
+  const tagged = await extractTaggedPair(filePath, stat.size, needMid)
+  if (tagged) {
+    const exif = await readQuickExif(filePath, { deepChunks: true })
+    return { largest: tagged.largest, mid: tagged.mid, exif }
+  }
+  // 回退路径：整文件读入后扫描（缓冲在返回前释放，预览段为独立副本，OPT-45）
   const buf = await fs.promises.readFile(filePath)
   const exif = await readQuickExif(buf)
   const segs = collectJpegSegments(buf)
@@ -183,11 +399,11 @@ async function extractPair(filePath: string): Promise<RawPreviewPair> {
   return { largest, mid, exif }
 }
 
-/** RAW 预览分档提取：最大段 + 中档段 + 轻量 EXIF（整块文件缓冲在返回前释放） */
+/** RAW 预览分档提取：最大段 + 中档段 + 轻量 EXIF（快路径只读所需区间） */
 export async function extractRawPreviewPair(filePath: string): Promise<RawPreviewPair> {
   await acquireExtractSlot()
   try {
-    return await extractPair(filePath)
+    return await extractPair(filePath, true)
   } finally {
     releaseExtractSlot()
   }
@@ -195,6 +411,11 @@ export async function extractRawPreviewPair(filePath: string): Promise<RawPrevie
 
 /** RAW 预览提取（最大段）：查看器/导出路径用；两者皆无返回 null */
 export async function extractRawPreview(filePath: string): Promise<Buffer | null> {
-  const pair = await extractRawPreviewPair(filePath)
-  return pair.largest
+  await acquireExtractSlot()
+  try {
+    // 只需要最大段：快路径跳过中档段的额外读取
+    return (await extractPair(filePath, false)).largest
+  } finally {
+    releaseExtractSlot()
+  }
 }

@@ -6,7 +6,11 @@
  *
  * 待真实 RAW 样本验证的开放项：嵌入预览像素提取（全尺寸 preview / 缩略图 JPEG 的偏移解析）。
  */
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
+import fs from 'node:fs'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import path from 'node:path'
 import exifr from 'exifr'
 import sharp from 'sharp'
 import { extractRawPreviewPair, findLargestJpeg, readQuickExif } from '../src/main/rawPreview'
@@ -240,5 +244,153 @@ describe('RAW 预览分档提取（extractRawPreviewPair）', () => {
     const file = path.join(dir, 'empty.raw')
     writeFileSync(file, Buffer.alloc(4096, 0x33))
     await expect(extractRawPreviewPair(file)).rejects.toThrow()
+  })
+})
+
+/** 构造 TIFF：IFD0（EXIF 指针 + SubIFD 指针数组）→ 两个 SubIFD 各登记一个 JPEG 预览 */
+async function buildTiffWithTaggedPreviews(): Promise<{
+  buf: Buffer
+  mid: Buffer
+  large: Buffer
+}> {
+  // 噪声图确保 JPEG 体积超过中档下限（128KB），便于验证分档选择
+  const noise = (size: number): Buffer => {
+    const b = Buffer.alloc(size * size * 3)
+    for (let i = 0; i < b.length; i++) b[i] = (Math.imul(i, 2654435761) >>> 24) & 0xff
+    return b
+  }
+  const encode = (size: number): Promise<Buffer> =>
+    sharp(noise(size), { raw: { width: size, height: size, channels: 3 } })
+      .jpeg({ quality: 90 })
+      .toBuffer()
+  const mid = await encode(1000)
+  const large = await encode(1600)
+  expect(mid.length).toBeGreaterThan(128 * 1024)
+  expect(large.length).toBeGreaterThan(mid.length)
+
+  const make = Buffer.from('FramoraTest\0', 'ascii')
+  const model = Buffer.from('TestCam\0', 'ascii')
+  const dto = Buffer.from('2026:01:02 03:04:05\0', 'ascii')
+
+  const ifd = (entries: [number, number, number, number][]): Buffer => {
+    const b = Buffer.alloc(2 + entries.length * 12 + 4)
+    b.writeUInt16LE(entries.length, 0)
+    entries.forEach(([tag, type, count, value], i) => {
+      const o = 2 + i * 12
+      b.writeUInt16LE(tag, o)
+      b.writeUInt16LE(type, o + 2)
+      b.writeUInt32LE(count, o + 4)
+      b.writeUInt32LE(value, o + 8)
+    })
+    return b
+  }
+  const ifd0 = ifd([
+    [0x010f, 2, make.length, 0],
+    [0x0110, 2, model.length, 0],
+    [0x014a, 4, 2, 0],
+    [0x8769, 4, 1, 0]
+  ])
+  const exifIfd = ifd([[0x9003, 2, dto.length, 0]])
+  const subMid = ifd([
+    [0x0201, 4, 1, 0],
+    [0x0202, 4, 1, 0]
+  ])
+  const subLarge = ifd([
+    [0x0201, 4, 1, 0],
+    [0x0202, 4, 1, 0]
+  ])
+  const subArray = Buffer.alloc(8)
+
+  let cur = 8
+  const ifd0Off = cur
+  cur += ifd0.length
+  const exifOff = cur
+  cur += exifIfd.length
+  const subMidOff = cur
+  cur += subMid.length
+  const subLargeOff = cur
+  cur += subLarge.length
+  const subArrayOff = cur
+  cur += subArray.length
+  const makeOff = cur
+  cur += make.length
+  const modelOff = cur
+  cur += model.length
+  const dtoOff = cur
+  cur += dto.length
+  const midOff = cur
+  cur += mid.length
+  const largeOff = cur
+  cur += large.length
+
+  // 回填各条目的值字段（第 i 条的值位于 2 + i*12 + 8）
+  ifd0.writeUInt32LE(makeOff, 2 + 8)
+  ifd0.writeUInt32LE(modelOff, 2 + 12 + 8)
+  ifd0.writeUInt32LE(subArrayOff, 2 + 24 + 8)
+  ifd0.writeUInt32LE(exifOff, 2 + 36 + 8)
+  exifIfd.writeUInt32LE(dtoOff, 2 + 8)
+  subMid.writeUInt32LE(midOff, 2 + 8)
+  subMid.writeUInt32LE(mid.length, 2 + 12 + 8)
+  subLarge.writeUInt32LE(largeOff, 2 + 8)
+  subLarge.writeUInt32LE(large.length, 2 + 12 + 8)
+  subArray.writeUInt32LE(subMidOff, 0)
+  subArray.writeUInt32LE(subLargeOff, 4)
+
+  const buf = Buffer.alloc(cur)
+  buf.write('II', 0, 'ascii')
+  buf.writeUInt16LE(42, 2)
+  buf.writeUInt32LE(ifd0Off, 4)
+  ifd0.copy(buf, ifd0Off)
+  exifIfd.copy(buf, exifOff)
+  subMid.copy(buf, subMidOff)
+  subLarge.copy(buf, subLargeOff)
+  subArray.copy(buf, subArrayOff)
+  make.copy(buf, makeOff)
+  model.copy(buf, modelOff)
+  dto.copy(buf, dtoOff)
+  mid.copy(buf, midOff)
+  large.copy(buf, largeOff)
+  return { buf, mid, large }
+}
+
+describe('TIFF 定点预览提取（按 IFD 偏移只读所需区间）', () => {
+  it('按标签偏移读取中档/最大预览，不再整文件读盘，EXIF 仍可用', async () => {
+    const { buf, mid, large } = await buildTiffWithTaggedPreviews()
+    const dir = mkdtempSync(path.join(tmpdir(), 'framora-tiff-'))
+    const file = path.join(dir, 'sample.dng')
+    writeFileSync(file, buf)
+    const readFileSpy = vi.spyOn(fs.promises, 'readFile')
+    try {
+      const pair = await extractRawPreviewPair(file)
+      expect(pair.largest!.equals(large)).toBe(true)
+      expect(pair.mid!.equals(mid)).toBe(true)
+      expect(pair.exif.camera).toBe('FramoraTest TestCam')
+      expect(new Date(pair.exif.takenAt!).getFullYear()).toBe(2026)
+      // 快路径不再整文件读入（exifr 分块读取走 open/read）
+      expect(readFileSpy).not.toHaveBeenCalled()
+    } finally {
+      readFileSpy.mockRestore()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('非 TIFF 容器回退整文件扫描，行为与旧实现一致', async () => {
+    const jpeg = await sharp({
+      create: { width: 512, height: 512, channels: 3, background: '#336699' }
+    })
+      .jpeg()
+      .toBuffer()
+    const dir = mkdtempSync(path.join(tmpdir(), 'framora-tiff-'))
+    const file = path.join(dir, 'legacy.raw')
+    writeFileSync(file, Buffer.concat([Buffer.alloc(64, 0x33), jpeg, Buffer.alloc(64, 0x33)]))
+    const readFileSpy = vi.spyOn(fs.promises, 'readFile')
+    try {
+      const pair = await extractRawPreviewPair(file)
+      expect(pair.largest!.equals(jpeg)).toBe(true)
+      expect(readFileSpy).toHaveBeenCalled()
+    } finally {
+      readFileSpy.mockRestore()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

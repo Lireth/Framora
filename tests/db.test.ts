@@ -438,6 +438,27 @@ describe('作用域与筛选', () => {
     ).toBe(1)
   })
 
+  it('1–2 字短词逐行匹配覆盖名称 / 标题 / 描述 / 标签 / 相册 / 文件夹', () => {
+    const f = newFolder('C:\\pics\\海边')
+    const a = seed(f, 'a', { title: '日落' })
+    const b = seed(f, 'b', { description: '黄昏时分' })
+    const tag = db.createTag('风景', null)
+    db.setPhotoTags(b, [tag.id])
+    const album = db.createAlbum('旅拍', null)
+    db.batchAlbum([a], album)
+
+    const names = (kw: string): string[] =>
+      db.queryPhotos({ scope: 'all', keyword: kw }).items.map((p) => p.name)
+
+    // 1 字关键词（长度 < 3 走 search_text 逐行匹配分支）
+    expect(names('日')).toEqual(['a.jpg'])
+    // 2 字关键词：标题 / 标签 / 相册 / 文件夹名均在检索文本内
+    expect(names('日落')).toEqual(['a.jpg'])
+    expect(names('风景')).toEqual(['b.jpg'])
+    expect(names('旅拍')).toEqual(['a.jpg'])
+    expect(names('海边').sort()).toEqual(['a.jpg', 'b.jpg'])
+  })
+
   it('日期范围筛选命中 sort_ts 索引区间（防止回退为整索引扫描）', () => {
     const f = newFolder('C:\\pics')
     const hit = seed(f, 'apr', { takenAt: Date.parse('2026-04-10T12:00:00') })

@@ -134,6 +134,19 @@ describe('查询与分页', () => {
   })
 })
 
+describe('筛选提交去重', () => {
+  it('条件未变化时不重复发起查询（短词逐行匹配不被相同条件重复触发）', () => {
+    apiMock.queryPhotos.mockResolvedValue({ items: [], total: 0 })
+    useStore.setState({ keyword: '日落' })
+    // Enter/失焦重复提交同一关键词：查询条件未变，不再走一次主进程查询
+    useStore.getState().setFilter({ keyword: '日落' })
+    expect(apiMock.queryPhotos).not.toHaveBeenCalled()
+
+    useStore.getState().setFilter({ keyword: '日落海' })
+    expect(apiMock.queryPhotos).toHaveBeenCalledTimes(1)
+  })
+})
+
 describe('库摘要刷新（O12）', () => {
   it('侧栏刷新只发一次 summary 调用，并整体落库', async () => {
     apiMock.librarySummary.mockResolvedValueOnce({

@@ -17,6 +17,9 @@ import {
   useOverlayGuard
 } from './ui'
 
+/** 短关键词提示阈值：库规模达到该量级后，1–2 字关键词的逐行匹配才会有可感知延迟 */
+const SHORT_TERM_HINT_MIN_TOTAL = 20000
+
 function useScopeLabel(): string {
   const scope = useStore((s) => s.scope)
   const scopeId = useStore((s) => s.scopeId)
@@ -270,6 +273,7 @@ export function Toolbar(): React.JSX.Element {
   const [input, setInput] = useState(keyword)
   const [filterOpen, setFilterOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
+  const [searchFocused, setSearchFocused] = useState(false)
   const [emptyTrashOpen, setEmptyTrashOpen] = useState(false)
   const [reviewOpen, setReviewOpen] = useState(false)
   const searchRef = useRef<HTMLDivElement>(null)
@@ -316,6 +320,19 @@ export function Toolbar(): React.JSX.Element {
     (camera ? 1 : 0) +
     (orientation ? 1 : 0)
 
+  // 1–2 字关键词无法走 FTS5 trigram（分词最少 3 字），主进程退回 search_text 逐行匹配；
+  // 仅在大库提示，避免小库（逐行匹配仅数毫秒）被无意义提示打扰。
+  // 重复/精确重复/地图/智能相册视图的关键词不参与查询（各自固定条件），不提示
+  const keywordApplies =
+    scope !== 'duplicates' && scope !== 'exact' && scope !== 'map' && scope !== 'smart'
+  const shortTerm = input.trim()
+  const showShortTermHint =
+    keywordApplies &&
+    searchFocused &&
+    shortTerm.length > 0 &&
+    shortTerm.length < 3 &&
+    stats.total >= SHORT_TERM_HINT_MIN_TOTAL
+
   return (
     <div className="relative flex h-12 shrink-0 items-center gap-2 border-b border-line bg-app px-4">
       <div className="min-w-0">
@@ -337,8 +354,12 @@ export function Toolbar(): React.JSX.Element {
               recordOnce(input)
             }
           }}
-          onBlur={() => recordOnce(input)}
+          onBlur={() => {
+            setSearchFocused(false)
+            recordOnce(input)
+          }}
           onFocus={() => {
+            setSearchFocused(true)
             if (!input) setHistoryOpen(true)
           }}
           placeholder="搜索文件名、标题、标签…"
@@ -353,7 +374,12 @@ export function Toolbar(): React.JSX.Element {
             <X size={13} />
           </button>
         )}
-        {historyOpen && searchHistory.length > 0 && (
+        {showShortTermHint && (
+          <div className="absolute left-0 top-10 z-40 w-[260px] rounded-lg border border-line bg-raised px-3 py-2 text-[11px] leading-relaxed text-ink3 shadow-lg">
+            「{shortTerm}」为 1–2 字短词，将逐行匹配全库文本（图库较大时较慢）；输入 3 个字以上可走全文索引。
+          </div>
+        )}
+        {historyOpen && !input.trim() && searchHistory.length > 0 && (
           <div className="absolute left-0 top-10 z-40 w-[240px] rounded-lg border border-line bg-raised py-1 shadow-2xl animate-popIn">
             {searchHistory.map((h) => (
               <button

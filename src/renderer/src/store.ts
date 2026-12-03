@@ -495,7 +495,11 @@ export const useStore = create<AppState>((set, get) => ({
   },
 
   setFilter: (patch) => {
+    const before = JSON.stringify(buildQuery(get()))
     set(patch as Partial<AppState>)
+    // 条件未变化（Enter/失焦重复提交同一关键词、点选已生效的筛选项、作用域内再次点同一项）：
+    // 跳过重复查询——短关键词（1–2 字）主进程需逐行匹配全库文本，不应被相同条件重复触发
+    if (JSON.stringify(buildQuery(get())) === before) return
     get().refreshPhotos()
     persistViewState()
   },

@@ -28,20 +28,33 @@ interface Cluster {
   items: GeoPhoto[]
 }
 
-function cluster(list: GeoPhoto[]): Cluster[] {
-  const cells = new Map<string, Cluster>()
+/**
+ * 按 CELL_DEG 网格聚簇，并增量维护簇重心（累计经纬度之和 + 成员数，整体 O(n)）。
+ * 此前每加入一张都对整簇 reduce 求平均：单簇 k 张时累计 O(k²)，同城密集库
+ * （单簇上万张）会在地点视图挂载的同步路径上阻塞渲染线程数百毫秒。
+ * 输出与逐簇重算完全一致（重心 = 累计和 / 成员数），仅把计算降为线性。
+ */
+export function clusterGeoPhotos(list: GeoPhoto[]): Cluster[] {
+  const cells = new Map<
+    string,
+    { key: string; lat: number; lon: number; sumLat: number; sumLon: number; items: GeoPhoto[] }
+  >()
   for (const p of list) {
     const key = `${Math.round(p.lat / CELL_DEG)}:${Math.round(p.lon / CELL_DEG)}`
     const c = cells.get(key)
     if (c) {
       c.items.push(p)
-      c.lat = c.items.reduce((n, x) => n + x.lat, 0) / c.items.length
-      c.lon = c.items.reduce((n, x) => n + x.lon, 0) / c.items.length
+      c.sumLat += p.lat
+      c.sumLon += p.lon
+      c.lat = c.sumLat / c.items.length
+      c.lon = c.sumLon / c.items.length
     } else {
-      cells.set(key, { key, lat: p.lat, lon: p.lon, items: [p] })
+      cells.set(key, { key, lat: p.lat, lon: p.lon, sumLat: p.lat, sumLon: p.lon, items: [p] })
     }
   }
-  return [...cells.values()]
+  const out: Cluster[] = []
+  for (const c of cells.values()) out.push({ key: c.key, lat: c.lat, lon: c.lon, items: c.items })
+  return out
 }
 
 /** SVG 像素 → 经纬度（等距圆柱投影的逆变换） */
@@ -105,7 +118,7 @@ export function MapPanel(): React.JSX.Element {
     }
   }, [])
 
-  const clusters = useMemo(() => (all ? cluster(all) : []), [all])
+  const clusters = useMemo(() => (all ? clusterGeoPhotos(all) : []), [all])
 
   const px = (lon: number): number => (lon + 180) * (MAP_W / 360)
   const py = (lat: number): number => (90 - lat) * (MAP_H / 180)

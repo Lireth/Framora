@@ -193,7 +193,8 @@ export function ExportDialog(): React.JSX.Element | null {
           ) : (
             <GhostButton onClick={close}>取消</GhostButton>
           )}
-          <PrimaryButton onClick={run} disabled={busy || !dir}>
+          {/* 转换模式不需要导出目录（输出到源文件夹），此前用 !dir 判定导致按钮永久禁用 */}
+          <PrimaryButton onClick={run} disabled={busy || (!isConvert && !dir)}>
             <span className="flex items-center gap-1.5">
               {busy && <Loader2 size={13} className="animate-spin" />}
               {busy && exportProgress

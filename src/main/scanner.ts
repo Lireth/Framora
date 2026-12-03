@@ -282,7 +282,7 @@ export async function importFolder(folderPath: string): Promise<ImportResult> {
       mtime: number
       imported_at: number
     }[] = []
-    const updates: { id: number; size: number; mtime: number }[] = []
+    const updates: { id: number; size: number; mtime: number; missing?: 0 | 1 }[] = []
     const restores: { id: number; missing: 0 | 1 }[] = []
     for (const s of stats) {
       const k = known.get(s.path.toLowerCase())
@@ -297,7 +297,15 @@ export async function importFolder(folderPath: string): Promise<ImportResult> {
           imported_at: now,
         })
       } else if (k.mtime !== s.mtime || k.size !== s.size) {
-        updates.push({ id: k.id, size: s.size, mtime: s.mtime })
+        const patch: { id: number; size: number; mtime: number; missing?: 0 | 1 } = {
+          id: k.id,
+          size: s.size,
+          mtime: s.mtime,
+        }
+        // 文件事实已变化：该行若此前标记缺失，说明文件已回归且被改动，missing 必须
+        // 一并清除——只更新 size/mtime 会让它永久停留在「缺失文件」视图
+        if (k.missing) patch.missing = 0
+        updates.push(patch)
       } else if (k.missing) {
         restores.push({ id: k.id, missing: 0 })
       }

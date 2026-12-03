@@ -192,6 +192,28 @@ describe('缺失标记与恢复（O4 双漏洞回归）', () => {
     expect(patches).not.toContainEqual(expect.objectContaining({ id: 33 }))
   })
 
+  it('缺失行回归且尺寸/时间变化时一并清除缺失标记并重建缩略图（O2）', async () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'framora-scan-back-'))
+    const p = path.join(dir, 'back.jpg')
+    writeFileSync(p, 'changed-content')
+    // 索引记录的 size/mtime 与磁盘不一致：外部盘离线期间文件被改动后回归
+    vi.mocked(listPhotoRowsByFolder).mockReturnValueOnce([
+      { id: 41, path: p, mtime: 1, size: 1, missing: 1 },
+    ])
+
+    const r = await importFolder(dir)
+    expect(r.updated).toBe(1)
+    const patches = vi.mocked(updatePhotoFilesBatch).mock.calls.flat(2)
+    expect(patches).toContainEqual({
+      id: 41,
+      size: expect.any(Number),
+      mtime: expect.any(Number),
+      missing: 0,
+    })
+    // 内容已变：缩略图按新文件重建
+    expect(enqueueThumb).toHaveBeenCalledWith(41)
+  })
+
   it('重建的同名文件命中既有行时清除缺失标记并重建缩略图', () => {
     vi.mocked(findPhotoByPath).mockReturnValueOnce({
       id: 44,

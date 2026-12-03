@@ -980,6 +980,46 @@ describe('v13 插入路径搜索文本与部分复合索引', () => {
   })
 })
 
+describe('统计分布缓存', () => {
+  it('缓存期内复用同一份聚合结果，失效后重新计算', () => {
+    const f = newFolder('C:\\pics')
+    seed(f, 'a', { rating: 5 })
+    const first = db.libraryDistributionCached()
+    expect(first.byRating[5]).toBe(1)
+
+    // 缓存期内（反复开关筛选面板 / 统计弹窗）：不再重新聚合，直接复用快照
+    seed(f, 'b', { rating: 5 })
+    expect(db.libraryDistributionCached()).toBe(first)
+
+    // 库变更触发失效（broadcastLibraryChanged → invalidateLibraryStats）后重新聚合
+    db.invalidateLibraryStats()
+    expect(db.libraryDistributionCached().byRating[5]).toBe(2)
+  })
+
+  it('超过 TTL 后自动重新聚合', () => {
+    vi.useFakeTimers()
+    try {
+      const f = newFolder('C:\\pics')
+      seed(f, 'a', { rating: 4 })
+      expect(db.libraryDistributionCached().byRating[4]).toBe(1)
+
+      seed(f, 'b', { rating: 4 })
+      vi.advanceTimersByTime(2001)
+      expect(db.libraryDistributionCached().byRating[4]).toBe(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('直接查询入口不读缓存，始终反映最新数据', () => {
+    const f = newFolder('C:\\pics')
+    seed(f, 'a', { rating: 3 })
+    db.libraryDistributionCached() // 预热缓存
+    seed(f, 'b', { rating: 3 })
+    expect(db.libraryDistribution().byRating[3]).toBe(2)
+  })
+})
+
 describe('回收站（软删除）语义', () => {
   it('软删除后所有常规视图不可见，回收站可见；还原后回到原位', () => {
     const f = newFolder('C:\\pics')

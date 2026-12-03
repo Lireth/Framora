@@ -327,7 +327,7 @@ export function registerIpc(): void {
   })
 
   handle('library:stats', () => db.libraryStats())
-  handle('library:distribution', () => db.libraryDistribution())
+  handle('library:distribution', () => db.libraryDistributionCached())
   // 侧栏摘要（O12）：文件夹/标签/相册/智能相册/统计一次返回，5 次往返 → 1 次
   handle('library:summary', () => db.librarySummary())
 

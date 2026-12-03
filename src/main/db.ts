@@ -2300,13 +2300,15 @@ export function libraryDistribution(): LibraryDistribution {
   return { byMonth, byRating, topTags, byCamera }
 }
 
-/** 统计缓存存活时间：导入期 evt:watch 每 500ms 触发一次刷新，短缓存避免重复全扫 */
+/** 统计与分布缓存存活时间：导入期 evt:watch 每 500ms 触发一次刷新，短缓存避免重复全扫 */
 const STATS_TTL_MS = 2000
 let statsCache: { at: number; value: LibraryStats } | null = null
+let distributionCache: { at: number; value: LibraryDistribution } | null = null
 
-/** 资料库发生变化（软删/还原/导入/打标）或换库时失效缓存，保证计数改动可见 */
+/** 资料库发生变化（软删/还原/导入/打标）或换库时失效缓存，保证计数与分布改动可见 */
 export function invalidateLibraryStats(): void {
   statsCache = null
+  distributionCache = null
 }
 
 /**
@@ -2337,6 +2339,20 @@ function libraryStatsCached(): LibraryStats {
   if (statsCache && Date.now() - statsCache.at < STATS_TTL_MS) return statsCache.value
   const value = libraryStats()
   statsCache = { at: Date.now(), value }
+  return value
+}
+
+/**
+ * 分布结果的 IPC 缓存：筛选面板（相机候选）/ 统计弹窗 / 智能相册编辑器每次打开都会请求，
+ * 与 libraryStatsCached 同款 TTL + 失效机制，避免反复执行月度/星级/标签/相机四组全表聚合。
+ * 直接查询入口 libraryDistribution 不缓存，需要「读后即最新」的内部逻辑与测试仍走它。
+ */
+export function libraryDistributionCached(): LibraryDistribution {
+  if (distributionCache && Date.now() - distributionCache.at < STATS_TTL_MS) {
+    return distributionCache.value
+  }
+  const value = libraryDistribution()
+  distributionCache = { at: Date.now(), value }
   return value
 }
 

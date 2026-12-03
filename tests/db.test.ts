@@ -1281,3 +1281,38 @@ describe('逐组复核（F4）', () => {
     expect(page.clusters[0].photos.map((p) => p.id)).toEqual([a1, a2])
   })
 })
+
+describe('相册封面（F3）', () => {
+  const cover = (albumId: number): { id: number | null | undefined; custom: number | null | undefined } => {
+    const a = db.listAlbums().find((x) => x.id === albumId)
+    return { id: a?.cover_id, custom: a?.cover_photo_id }
+  }
+
+  it('指定封面优先于第一张；取消后回落；非成员与已删封面自动回落', () => {
+    const f = newFolder('C:\\pics')
+    const a = seed(f, 'cover-a')
+    const b = seed(f, 'cover-b')
+    const album = db.createAlbum('封面测试', null)
+    db.batchAlbum([a, b], album)
+
+    // 未指定：回落相册内第一张（最小成员 id）
+    expect(cover(album)).toEqual({ id: a, custom: null })
+    db.setAlbumCover(album, b)
+    expect(cover(album)).toEqual({ id: b, custom: b })
+
+    // 取消自定义 → 回落第一张
+    db.setAlbumCover(album, null)
+    expect(cover(album)).toEqual({ id: a, custom: null })
+
+    // 指定非成员：不生效，但仍记录设定（读取回落）
+    db.setAlbumCover(album, 999_999)
+    expect(cover(album).id).toBe(a)
+
+    // 指定的封面被软删：回落第一张；还原后恢复自定义封面
+    db.setAlbumCover(album, b)
+    db.softDeletePhotos([b])
+    expect(cover(album).id).toBe(a)
+    db.restorePhotos([b])
+    expect(cover(album).id).toBe(b)
+  })
+})

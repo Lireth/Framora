@@ -295,6 +295,20 @@ export function Sidebar(): React.JSX.Element {
       ),
     },
     { separator: true },
+    // 自定义封面（F3）：仅当手工指定过封面时提供恢复入口
+    ...(album.cover_photo_id != null
+      ? ([
+          {
+            label: '取消自定义封面',
+            icon: <RefreshCw size={13} />,
+            onClick: () =>
+              api
+                .setAlbumCover(album.id, null)
+                .then(() => useStore.getState().refreshLibrary())
+                .catch(() => useStore.getState().toast('error', '取消封面失败'))
+          }
+        ] as MenuItem[])
+      : []),
     {
       label: '删除相册',
       icon: <Trash2 size={13} />,

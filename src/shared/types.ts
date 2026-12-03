@@ -54,6 +54,8 @@ export interface AlbumInfo {
   cover_id?: number | null
   /** 封面照片的缩略图缓存版本（thumb:// 缓存戳；空相册为 undefined） */
   cover_thumb_ts?: number | null
+  /** 手工指定的封面照片 id（null = 未指定，读取时回落到相册内第一张） */
+  cover_photo_id?: number | null
 }
 
 export type PhotoScope =
@@ -550,6 +552,7 @@ export const IPC_CHANNELS = [
   'albums:create',
   'albums:rename',
   'albums:setColor',
+  'albums:setCover',
   'albums:delete',
   'smartAlbums:list',
   'smartAlbums:create',

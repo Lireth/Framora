@@ -40,6 +40,7 @@ const Tile = React.memo(function Tile({
 }): React.JSX.Element {
   const selected = useStore((s) => s.selection.has(p.id))
   const scope = useStore((s) => s.scope)
+  const scopeId = useStore((s) => s.scopeId)
   const toggleSelect = useStore((s) => s.toggleSelect)
   const openViewer = useStore((s) => s.openViewer)
   const { open: openMenu, element: menuElement } = useContextMenu()
@@ -90,6 +91,23 @@ const Tile = React.memo(function Tile({
             label: '在资源管理器中显示',
             onClick: () => api.openInExplorer(p.id).catch(() => undefined)
           },
+          // 相册封面（F3）：仅相册视图内提供，指定后侧栏封面即时更新
+          ...(scope === 'album' && scopeId !== undefined
+            ? ([
+                {
+                  label: '设为相册封面',
+                  onClick: () => {
+                    api
+                      .setAlbumCover(scopeId, p.id)
+                      .then(() => {
+                        useStore.getState().toast('success', '已设为相册封面')
+                        useStore.getState().refreshLibrary()
+                      })
+                      .catch(() => useStore.getState().toast('error', '设置封面失败'))
+                  }
+                }
+              ] as MenuItem[])
+            : []),
           // 缩略图生成失败的手动恢复路径：主进程以紧急优先级重排队（FEAT-19）
           ...(eff.status === 2 || imgFailed
             ? ([

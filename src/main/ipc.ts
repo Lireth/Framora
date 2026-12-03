@@ -825,6 +825,10 @@ export function registerIpc(): void {
   handle('albums:setColor', (_e, id: number, color: string | null) =>
     db.setAlbumColor(id, color),
   )
+  // 相册封面（F3）：photoId 为 null 时恢复「相册内第一张」
+  handle('albums:setCover', (_e, id: number, photoId: number | null) =>
+    db.setAlbumCover(id, photoId),
+  )
   handle('albums:delete', (_e, id: number) => {
     const info = db.deleteAlbum(id)
     if (!info) throw new Error('相册不存在或已删除')

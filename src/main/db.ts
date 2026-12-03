@@ -402,6 +402,11 @@ const MIGRATIONS: ((db: Database.Database) => void)[] = [
         ON photos(content_hash) WHERE content_hash IS NOT NULL;
     `)
   },
+  // v19: 相册封面（F3）——手工指定的封面照片；为空或该照片已不在相册/已删除时，
+  //      读取路径回落到相册内第一张可见照片（无需迁移存量数据）
+  (db) => {
+    addColumnIfMissing(db, 'albums', 'cover_photo_id', 'INTEGER')
+  },
 ]
 
 function migrate(): void {
@@ -1796,15 +1801,36 @@ export function batchRate(ids: number[], rating: number): void {
 
 export function listAlbums(): AlbumInfo[] {
   return stmt(
-    `SELECT a.id, a.name, a.color, a.created_at,
+    `SELECT a.id, a.name, a.color, a.created_at, a.cover_photo_id,
       (SELECT COUNT(*) FROM album_photos ap JOIN photos p ON p.id = ap.photo_id
         WHERE ap.album_id = a.id AND p.missing = 0 AND p.deleted_at IS NULL AND ${VISIBLE_FOLDER_SQL}) AS count,
-      (SELECT ap.photo_id FROM album_photos ap JOIN photos p ON p.id = ap.photo_id
-        WHERE ap.album_id = a.id AND p.missing = 0 AND p.deleted_at IS NULL AND ${VISIBLE_FOLDER_SQL} LIMIT 1) AS cover_id,
-      (SELECT p.thumb_ts FROM album_photos ap JOIN photos p ON p.id = ap.photo_id
-        WHERE ap.album_id = a.id AND p.missing = 0 AND p.deleted_at IS NULL AND ${VISIBLE_FOLDER_SQL} LIMIT 1) AS cover_thumb_ts
+      COALESCE(
+        (SELECT ap.photo_id FROM album_photos ap JOIN photos p ON p.id = ap.photo_id
+          WHERE ap.album_id = a.id AND ap.photo_id = a.cover_photo_id
+            AND p.missing = 0 AND p.deleted_at IS NULL AND ${VISIBLE_FOLDER_SQL} LIMIT 1),
+        (SELECT ap.photo_id FROM album_photos ap JOIN photos p ON p.id = ap.photo_id
+          WHERE ap.album_id = a.id AND p.missing = 0 AND p.deleted_at IS NULL AND ${VISIBLE_FOLDER_SQL} LIMIT 1)
+      ) AS cover_id,
+      COALESCE(
+        (SELECT p.thumb_ts FROM album_photos ap JOIN photos p ON p.id = ap.photo_id
+          WHERE ap.album_id = a.id AND ap.photo_id = a.cover_photo_id
+            AND p.missing = 0 AND p.deleted_at IS NULL AND ${VISIBLE_FOLDER_SQL} LIMIT 1),
+        (SELECT p.thumb_ts FROM album_photos ap JOIN photos p ON p.id = ap.photo_id
+          WHERE ap.album_id = a.id AND p.missing = 0 AND p.deleted_at IS NULL AND ${VISIBLE_FOLDER_SQL} LIMIT 1)
+      ) AS cover_thumb_ts
      FROM albums a WHERE a.deleted_at IS NULL ORDER BY a.created_at ASC`,
   ).all() as AlbumInfo[]
+}
+
+/**
+ * 指定 / 取消相册封面（F3）：photoId 为 null 表示恢复「相册内第一张」。
+ * 不校验成员关系——指定了非成员/已删除照片时，listAlbums 的 COALESCE 会自动回落。
+ */
+export function setAlbumCover(albumId: number, photoId: number | null): void {
+  stmt('UPDATE albums SET cover_photo_id = ? WHERE id = ? AND deleted_at IS NULL').run(
+    photoId,
+    albumId,
+  )
 }
 
 export function createAlbum(name: string, color: string | null): number {

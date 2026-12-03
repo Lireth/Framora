@@ -180,6 +180,9 @@ export const api = {
   renameAlbum: (id: number, name: string): Promise<void> => call('albums:rename', id, name),
   setAlbumColor: (id: number, color: string | null): Promise<void> =>
     call('albums:setColor', id, color),
+  /** 指定 / 取消相册封面（F3）：null 恢复「相册内第一张」 */
+  setAlbumCover: (id: number, photoId: number | null): Promise<void> =>
+    call('albums:setCover', id, photoId),
   deleteAlbum: (id: number): Promise<{ name: string; photos: number }> => call('albums:delete', id),
 
   listSmartAlbums: (): Promise<SmartAlbumInfo[]> => call('smartAlbums:list'),

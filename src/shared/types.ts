@@ -237,6 +237,25 @@ export interface LibraryStats {
   trash: number
 }
 
+/** 资料库摘要（O12）：侧栏所需的五类数据一次取齐，替代 5 次 IPC 往返 */
+export interface LibrarySummary {
+  folders: FolderInfo[]
+  tags: TagInfo[]
+  albums: AlbumInfo[]
+  smartAlbums: SmartAlbumInfo[]
+  stats: LibraryStats
+}
+
+/** 库内格式转换结果（O14）：转换产物留在源目录，源文件转换后移入回收站 */
+export interface ConvertResult {
+  converted: number
+  /** 实际移入回收站的源文件数 */
+  deleted: number
+  failed: number
+  /** 用户取消（已完成的转换与软删保留） */
+  cancelled?: boolean
+}
+
 export interface ScanEvent {
   phase: 'start' | 'progress' | 'done' | 'error'
   folderId: number
@@ -460,6 +479,7 @@ export const IPC_CHANNELS = [
   'library:removeFolder',
   'library:stats',
   'library:distribution',
+  'library:summary',
   'presets:list',
   'presets:save',
   'presets:delete',
@@ -492,6 +512,7 @@ export const IPC_CHANNELS = [
   'photos:batchRate',
   'photos:batchAlbum',
   'photos:batchRename',
+  'photos:convert',
   'photos:removeAlbum',
   'thumbs:rebuildAll',
   'thumbs:cleanupOrphans',

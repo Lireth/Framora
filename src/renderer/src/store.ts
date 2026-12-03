@@ -501,13 +501,8 @@ export const useStore = create<AppState>((set, get) => ({
 
   refreshLibrary: async () => {
     try {
-      const [folders, tags, albums, smartAlbums, stats] = await Promise.all([
-        api.listFolders(),
-        api.listTags(),
-        api.listAlbums(),
-        api.listSmartAlbums(),
-        api.stats(),
-      ])
+      // 单次摘要 IPC（O12）：此前 5 个并行往返，导入期每 500ms 触发一轮
+      const { folders, tags, albums, smartAlbums, stats } = await api.librarySummary()
       set({ folders, tags, albums, smartAlbums, stats })
     } catch {
       /* ignore */

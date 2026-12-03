@@ -20,6 +20,7 @@ import type {
   BackupInfo,
   CleanupResult,
   EditAdjustments,
+  ExportEvent,
   ExportOptions,
   ExportResult,
   WatermarkOptions,
@@ -109,11 +110,16 @@ export function cancelExport(): void {
 export async function exportPhotos(
   ids: number[],
   destDir: string,
-  opts: ExportOptions
+  opts: ExportOptions,
+  /** 批量转换（O14）由调用方按整批累计推送进度时置 true，避免逐张推 1/1 */
+  silent = false
 ): Promise<ExportResult> {
   // 令牌在任何 await 之前登记，保证调用方同步调用 cancelExport 即可取消本次导出
   const token = { cancelled: false }
   activeExports.add(token)
+  const emit = (e: ExportEvent): void => {
+    if (!silent) broadcastExport(e)
+  }
   try {
     await fs.promises.mkdir(destDir, { recursive: true })
     const fmt = opts.format ?? 'original'
@@ -143,7 +149,7 @@ export async function exportPhotos(
         failed++
         done++
         // 进度节流：每 25 张或最后一张推送一次（千张导出不再逐张触发渲染端 set）
-        if (done % 25 === 0 || done === total) broadcastExport({ done, total })
+        if (done % 25 === 0 || done === total) emit({ done, total })
         continue
       }
       const base = applyTemplate(opts.nameTemplate ?? '{name}', row, i)
@@ -255,13 +261,13 @@ export async function exportPhotos(
         }
         done++
         // 进度节流：每 25 张或最后一张推送一次
-        if (done % 25 === 0 || done === total) broadcastExport({ done, total })
+        if (done % 25 === 0 || done === total) emit({ done, total })
       }
     }
     await Promise.all(
       Array.from({ length: Math.max(1, Math.min(EXPORT_CONCURRENCY, tasks.length)) }, worker)
     )
-    if (token.cancelled) broadcastExport({ done, total })
+    if (token.cancelled) emit({ done, total })
     return token.cancelled ? { exported, failed, cancelled: true } : { exported, failed }
   } finally {
     activeExports.delete(token)

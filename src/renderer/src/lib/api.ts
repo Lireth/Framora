@@ -3,6 +3,7 @@ import type {
   AppInfo,
   BackupInfo,
   CleanupResult,
+  ConvertResult,
   DeleteResult,
   EditSpec,
   EventChannel,
@@ -15,6 +16,7 @@ import type {
   ImportResult,
   LibraryDistribution,
   LibraryStats,
+  LibrarySummary,
   PhotoQuery,
   PhotoRecord,
   UpdateCheckResult,
@@ -90,6 +92,8 @@ export const api = {
   removeFolder: (id: number): Promise<{ removed: number }> => call('library:removeFolder', id),
   stats: (): Promise<LibraryStats> => call('library:stats'),
   distribution: (): Promise<LibraryDistribution> => call('library:distribution'),
+  /** 侧栏摘要（O12）：5 类数据一次取齐，替代 5 次并行 IPC */
+  librarySummary: (): Promise<LibrarySummary> => call('library:summary'),
   listPresets: (): Promise<EditPreset[]> => call('presets:list'),
   savePreset: (preset: EditPreset): Promise<EditPreset[]> => call('presets:save', preset),
   deletePreset: (id: string): Promise<EditPreset[]> => call('presets:delete', id),
@@ -119,6 +123,9 @@ export const api = {
   emptyTrash: (): Promise<DeleteResult> => call('photos:emptyTrash'),
   exportPhotos: (ids: number[], dir: string, opts: ExportOptions): Promise<ExportResult> =>
     call('photos:export', ids, dir, opts),
+  /** 库内格式转换（O14）：单次 IPC 完成整批导出到源目录 + 源软删 */
+  convertPhotos: (ids: number[], opts: ExportOptions): Promise<ConvertResult> =>
+    call('photos:convert', ids, opts),
   cancelExport: (): Promise<void> => call('photos:cancelExport'),
   saveEdits: (id: number, edit: EditSpec): Promise<PhotoRecord> =>
     call('photos:saveEdits', id, edit),

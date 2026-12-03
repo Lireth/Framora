@@ -137,7 +137,21 @@ export function setStorageLimits(input: StorageLimits): StorageLimits {
   return limits
 }
 
+/** 统计缓存存活时间：面板可被反复打开/刷新，2 万+ 文件的目录全扫不必每次重来 */
+const STATS_TTL_MS = 10_000
+/** 缓存按数据目录区分：测试/多实例重定向 userData 时不会串用旧结果 */
+let statsCache: { at: number; dir: string; value: StorageStats } | null = null
+
+/** 清理 / 预算变更后失效缓存（O16），避免面板显示旧占用 */
+function invalidateStorageStats(): void {
+  statsCache = null
+}
+
 export async function storageStats(): Promise<StorageStats> {
+  const dir = userDataDir()
+  if (statsCache && statsCache.dir === dir && Date.now() - statsCache.at < STATS_TTL_MS) {
+    return statsCache.value
+  }
   const [dbBucket, thumbs, previews, backups, logs, dbBackups] = await Promise.all([
     dbStats(),
     scanDir(thumbsDir(), (n) => n.endsWith('.webp')),
@@ -148,7 +162,7 @@ export async function storageStats(): Promise<StorageStats> {
   ])
   const totalBytes =
     dbBucket.bytes + thumbs.bytes + previews.bytes + backups.bytes + logs.bytes + dbBackups.bytes
-  return {
+  const value: StorageStats = {
     db: dbBucket,
     thumbs,
     previews,
@@ -156,20 +170,26 @@ export async function storageStats(): Promise<StorageStats> {
     logs,
     dbBackups,
     totalBytes,
-    freeBytes: await probeFreeBytes(userDataDir()),
+    freeBytes: await probeFreeBytes(dir),
     limits: getStorageLimits(),
   }
+  statsCache = { at: Date.now(), dir, value }
+  return value
 }
 
 /** 按当前预算清理 RAW 预览与编辑备份历史 */
 export async function enforceStorageBudgets(): Promise<StorageEnforceResult> {
-  return {
+  const result = {
     previews: await enforcePreviewBudget(),
     backups: await enforceBackupBudget(),
   }
+  invalidateStorageStats()
+  return result
 }
 
 /** 清空全部 RAW 预览缓存（按需重建） */
 export async function cleanAllPreviews(): Promise<CleanupResult> {
-  return clearPreviews()
+  const result = await clearPreviews()
+  invalidateStorageStats()
+  return result
 }

@@ -11,6 +11,7 @@ import {
   getFolderByPath,
   insertPhoto,
   insertPhotosBatch,
+  invalidateLibraryStats,
   listPhotoRowsByFolder,
   restoreFolder,
   restorePhotos,
@@ -37,6 +38,8 @@ export function broadcastWatch(e: WatchEvent): void {
 }
 
 export function broadcastLibraryChanged(): void {
+  // 库有任何变更：统计缓存立即失效（O12），保证删除/还原后的计数不滞后
+  invalidateLibraryStats()
   for (const w of BrowserWindow.getAllWindows()) w.webContents.send('evt:library', {})
 }
 

@@ -7,6 +7,8 @@ import { logError } from './log'
 import type {
   AlbumInfo,
   LibraryDistribution,
+  LibraryStats,
+  LibrarySummary,
   FolderInfo,
   PhotoLite,
   PhotoQuery,
@@ -617,6 +619,8 @@ async function openAndMigrate(): Promise<void> {
   discardSearchTextQueue()
   db = new Database(path.join(app.getPath('userData'), 'framora.db'))
   stmtCache.clear()
+  // 换库/重开后旧库的统计缓存不再适用（O12）
+  invalidateLibraryStats()
   db.pragma('journal_mode = WAL')
   db.pragma('synchronous = NORMAL')
   // 收紧 WAL 自动合并阈值（默认 1000 页）：大批量导入的长事务期间 WAL 持续增长，
@@ -2137,14 +2141,22 @@ export function libraryDistribution(): LibraryDistribution {
   return { byMonth, byRating, topTags, byCamera }
 }
 
-export function libraryStats(): {
-  total: number
-  missing: number
-  untagged: number
-  trash: number
-} {
-  // 单次扫描条件聚合（OPT-43）：此前四条独立全表 COUNT（各带可见文件夹子查询），
-  // evt:library 后 UI 反复触发时扫描次数 4→1
+/** 统计缓存存活时间：导入期 evt:watch 每 500ms 触发一次刷新，短缓存避免重复全扫 */
+const STATS_TTL_MS = 2000
+let statsCache: { at: number; value: LibraryStats } | null = null
+
+/** 资料库发生变化（软删/还原/导入/打标）或换库时失效缓存，保证计数改动可见 */
+export function invalidateLibraryStats(): void {
+  statsCache = null
+}
+
+/**
+ * 资料库统计（直接查询，不做缓存）。
+ * 单次扫描条件聚合（OPT-43）：此前四条独立全表 COUNT（各带可见文件夹子查询），
+ * evt:library 后 UI 反复触发时扫描次数 4→1。
+ * 需要「读后即最新」的调用方（主进程内部逻辑与测试）一律走这里。
+ */
+export function libraryStats(): LibraryStats {
   return stmt(
     `SELECT
        COALESCE(SUM(CASE WHEN p.deleted_at IS NULL AND p.missing = 0 THEN 1 ELSE 0 END), 0) AS total,
@@ -2154,5 +2166,30 @@ export function libraryStats(): {
          WHERE pt.photo_id = p.id AND t.deleted_at IS NULL) THEN 1 ELSE 0 END), 0) AS untagged,
        COALESCE(SUM(CASE WHEN p.deleted_at IS NOT NULL THEN 1 ELSE 0 END), 0) AS trash
      FROM photos p WHERE ${VISIBLE_FOLDER_SQL}`,
-  ).get() as { total: number; missing: number; untagged: number; trash: number }
+  ).get() as LibraryStats
+}
+
+/**
+ * 侧栏摘要用的统计缓存（O12）：仅 IPC 聚合入口走缓存。
+ * 失效时机明确——所有库变更都经 broadcastLibraryChanged → invalidateLibraryStats，
+ * 换库在 openAndMigrate 中失效，因此不会出现「删除后计数不更新」的可见滞后。
+ */
+function libraryStatsCached(): LibraryStats {
+  if (statsCache && Date.now() - statsCache.at < STATS_TTL_MS) return statsCache.value
+  const value = libraryStats()
+  statsCache = { at: Date.now(), value }
+  return value
+}
+
+/**
+ * 资料库摘要（O12）：侧栏需要的五类数据一次取齐，替代渲染层 5 次 IPC 往返。
+ */
+export function librarySummary(): LibrarySummary {
+  return {
+    folders: listFolders(),
+    tags: listTags(),
+    albums: listAlbums(),
+    smartAlbums: listSmartAlbums(),
+    stats: libraryStatsCached(),
+  }
 }

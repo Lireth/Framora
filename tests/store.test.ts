@@ -5,11 +5,7 @@ import type { PhotoLite } from '@shared/types'
 const apiMock = vi.hoisted(() => ({
   queryPhotos: vi.fn(),
   queryPhotoIds: vi.fn(),
-  listFolders: vi.fn(),
-  listTags: vi.fn(),
-  listAlbums: vi.fn(),
-  listSmartAlbums: vi.fn(),
-  stats: vi.fn(),
+  librarySummary: vi.fn(),
   peekUndo: vi.fn(),
   performUndo: vi.fn(),
   getSetting: vi.fn(),
@@ -135,6 +131,21 @@ describe('查询与分页', () => {
     await useStore.getState().refreshPhotos()
     expect(useStore.getState().photosError).toBe('查询失败')
     expect(useStore.getState().loading).toBe(false)
+  })
+})
+
+describe('库摘要刷新（O12）', () => {
+  it('侧栏刷新只发一次 summary 调用，并整体落库', async () => {
+    apiMock.librarySummary.mockResolvedValueOnce({
+      folders: [],
+      tags: [],
+      albums: [],
+      smartAlbums: [],
+      stats: { total: 7, missing: 1, untagged: 2, trash: 3 }
+    })
+    await useStore.getState().refreshLibrary()
+    expect(apiMock.librarySummary).toHaveBeenCalledTimes(1)
+    expect(useStore.getState().stats).toEqual({ total: 7, missing: 1, untagged: 2, trash: 3 })
   })
 })
 

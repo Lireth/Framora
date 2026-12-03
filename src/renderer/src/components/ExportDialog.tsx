@@ -2,8 +2,6 @@ import React, { useEffect, useState } from 'react'
 import { FolderOpen, Loader2, Trash2 } from 'lucide-react'
 import { useStore } from '../store'
 import { api } from '../lib/api'
-import { parentDir } from '../lib/format'
-import { deletePhotosAction } from '../lib/actions'
 import { ConfirmDialog, GhostButton, Modal, PrimaryButton } from './ui'
 import type { EditPreset, WatermarkOptions } from '@shared/types'
 import { cn } from './ui'
@@ -67,47 +65,31 @@ export function ExportDialog(): React.JSX.Element | null {
       ? { text: wmText.trim().slice(0, 60), position: wmPos, fontSize: wmSize, opacity: wmOpacity }
       : undefined
   const run = async (): Promise<void> => {
-    // 库内转换（FEAT-06）：逐张导出到源文件夹（复用导出管线与防覆盖命名），
-    // 全部完成后源文件一次性移入应用内回收站（可还原）
+    // 库内转换（FEAT-06）：导出到源文件夹（复用导出管线与防覆盖命名），
+    // 完成后源文件移入应用内回收站（可还原）。整批一次 IPC（O14）
     if (isConvert) {
       setBusy(true)
-      const converted: number[] = []
-      let failed = 0
-      let cancelled = false
       try {
-        for (const id of ids) {
-          const rec = await api.getPhoto(id).catch(() => null)
-          if (!rec || rec.missing) {
-            failed++
-            continue
-          }
-          const r = await api.exportPhotos([id], parentDir(rec.path), {
-            format: fmt,
-            quality,
-            maxSide: maxSide || undefined,
-            cropAspect: cropAspect || undefined,
-            adjust: presets.find((x) => x.id === presetId)?.adjust,
-            watermark: buildWatermark(),
-          })
-          if (r.cancelled) {
-            cancelled = true
-            break
-          }
-          if (r.exported > 0) converted.push(id)
-          else failed++
-        }
-        // silent：转换完成的总提示已含「源已移入回收站」（OPT-49），
-        // 不再叠加删除动作自身的 toast
-        if (converted.length) await deletePhotosAction(converted, { silent: true })
-        else useStore.getState().refreshPhotos()
+        const r = await api.convertPhotos(ids, {
+          format: fmt,
+          quality,
+          maxSide: maxSide || undefined,
+          cropAspect: cropAspect || undefined,
+          adjust: presets.find((x) => x.id === presetId)?.adjust,
+          watermark: buildWatermark(),
+        })
         useStore
           .getState()
           .toast(
-            cancelled ? 'info' : failed ? 'info' : 'success',
-            cancelled
-              ? `已停止转换：完成 ${converted.length} 张（已转换的源已移入回收站）`
-              : `转换完成：${converted.length} 张${failed ? `，失败 ${failed} 张` : ''}（源已移入回收站，可还原）`,
+            r.cancelled ? 'info' : r.failed ? 'info' : 'success',
+            r.cancelled
+              ? `已停止转换：完成 ${r.converted} 张（已转换的源已移入回收站）`
+              : `转换完成：${r.converted} 张${r.failed ? `，失败 ${r.failed} 张` : ''}（源已移入回收站，可还原）`,
           )
+        // 源已软删：清空选择并刷新列表与侧栏计数
+        useStore.getState().clearSelection()
+        await useStore.getState().refreshLibrary()
+        useStore.getState().refreshPhotos()
         close()
       } catch (e) {
         useStore.getState().toast('error', e instanceof Error ? e.message : '转换失败')

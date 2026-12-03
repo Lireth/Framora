@@ -14,6 +14,7 @@ import * as db from './db'
 import { findOwnerFolder, parsePresets, sanitizeAdjustments, selectRedundantRows } from './ipcLogic'
 import { IMAGE_EXTS, formatBytes, formatDateTime } from '@shared/formats'
 import {
+  broadcastExport,
   broadcastLibraryChanged,
   cancelScan,
   importFolder,
@@ -52,6 +53,7 @@ import {
 } from './imageops'
 import { bumpExifMetaGeneration, clearExifMetaQueue } from './exifmeta'
 import { logsDir, logError } from './log'
+import { IO_CONCURRENCY, mapLimited } from './disk'
 import { listFolders } from './db'
 import {
   cleanAllPreviews,
@@ -67,6 +69,7 @@ import {
   installUpdate,
 } from './updater'
 import type {
+  ConvertResult,
   DeleteResult,
   EditSpec,
   ExportOptions,
@@ -258,19 +261,30 @@ export function registerIpc(): void {
         const dest = r.filePaths[0]
         await fs.promises.mkdir(dest, { recursive: true })
         const used = new Set<string>()
-        const copiedPaths: string[] = []
-        for (const src of external) {
+        // 命名须串行分配（重名判定依赖 used 集合），复制本身走有界并发（O13）：
+        // 相机卡/手机相册一次拖入数百张时，串行复制让总耗时≈逐张之和
+        const planned = external.flatMap((src) => {
           try {
             const ext = path.extname(src).toLowerCase().slice(1)
             const base = path.basename(src, path.extname(src))
             const { outPath } = pickName(dest, base, ext, used)
-            await fs.promises.copyFile(src, outPath)
             used.add(outPath.toLowerCase())
-            copiedPaths.push(outPath)
+            return [{ src, outPath }]
           } catch (err) {
             logError('importFiles', err)
+            return []
           }
-        }
+        })
+        const copiedFlags = await mapLimited(planned, IO_CONCURRENCY, (t) =>
+          fs.promises.copyFile(t.src, t.outPath).then(
+            () => true,
+            (err) => {
+              logError('importFiles', err)
+              return false
+            },
+          ),
+        )
+        const copiedPaths = planned.filter((_, i) => copiedFlags[i]).map((t) => t.outPath)
         copied = copiedPaths.length
         skipped += external.length - copied
         if (copiedPaths.length) {
@@ -313,6 +327,8 @@ export function registerIpc(): void {
 
   handle('library:stats', () => db.libraryStats())
   handle('library:distribution', () => db.libraryDistribution())
+  // 侧栏摘要（O12）：文件夹/标签/相册/智能相册/统计一次返回，5 次往返 → 1 次
+  handle('library:summary', () => db.librarySummary())
 
   /* ---------- 编辑预设（FEAT-10）：持久化在 settings 的 editPresets 键 ---------- */
   handle('presets:list', () => readPresets())
@@ -568,6 +584,41 @@ export function registerIpc(): void {
 
   handle('photos:cancelExport', () => cancelExport())
 
+  /**
+   * 库内格式转换（O14）：逐张导出到源文件夹后把源文件移入回收站。
+   * 全程在单次 IPC 内完成——此前渲染层逐张 getPhoto + export + delete，
+   * 500 张即 1000+ 次往返且取消只能落在单张边界。
+   */
+  handle('photos:convert', async (_e, ids: number[], opts: ExportOptions) => {
+    // 一次分块取行：源目录由行内路径决定，避免逐张点查（OPT-43 口径）
+    const byId = new Map(db.listPhotoRowsByIds(ids).map((r) => [r.id, r]))
+    const converted: number[] = []
+    let failed = 0
+    let cancelled = false
+    let done = 0
+    for (const id of ids) {
+      const row = byId.get(id)
+      if (!row || row.missing) {
+        failed++
+      } else {
+        // silent：进度由本循环按整批累计推送，避免每张都推 1/1
+        const r = await exportPhotos([id], path.dirname(row.path), opts, true)
+        if (r.cancelled) {
+          cancelled = true
+          break
+        }
+        if (r.exported > 0) converted.push(id)
+        else failed++
+      }
+      done++
+      broadcastExport({ done, total: ids.length })
+    }
+    // 已完成部分先软删源（与旧流程一致：取消时已转换的也移入回收站，可还原）
+    const deleted = converted.length ? db.softDeletePhotos(converted) : 0
+    if (deleted) broadcastLibraryChanged()
+    return { converted: converted.length, deleted, failed, cancelled } satisfies ConvertResult
+  })
+
   handle('photos:saveEdits', async (_e, id: number, edit: EditSpec) => {
     await saveEdits(id, edit)
     return db.getPhotoRecord(id)
@@ -675,8 +726,10 @@ export function registerIpc(): void {
     const used = new Set<string>()
     // 备份重绑定收集后整批处理（OPT-43）：替代逐张全目录扫描
     const rekeyEntries: { id: number; newPath: string }[] = []
+    // 一次分块取行（O15）：此前逐张 getPhotoRow 点查，千级重命名即千次主进程同步查询
+    const rowsById = new Map(db.listPhotoRowsByIds(ids).map((r) => [r.id, r]))
     for (let i = 0; i < ids.length; i++) {
-      const row = db.getPhotoRow(ids[i])
+      const row = rowsById.get(ids[i])
       if (!row || row.missing || !fs.existsSync(row.path)) {
         failed++
         continue

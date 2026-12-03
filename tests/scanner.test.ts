@@ -14,6 +14,7 @@ vi.mock('../src/main/db', () => ({
   getPhotoRow: vi.fn(),
   insertPhoto: vi.fn(() => 10),
   insertPhotosBatch: vi.fn(() => [10]),
+  invalidateLibraryStats: vi.fn(),
   listPhotoRowsByFolder: vi.fn(() => []),
   recomputeSearchText: vi.fn(),
   restoreFolder: vi.fn(),

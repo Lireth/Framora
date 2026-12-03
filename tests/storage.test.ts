@@ -207,6 +207,18 @@ describe('占用统计与预算设置', () => {
   })
 })
 
+describe('存储统计缓存（O16）', () => {
+  it('TTL 内复用缓存结果；清理入口失效后重新统计', async () => {
+    const first = await storage.storageStats()
+    // 新增预览文件：TTL 内仍返回缓存值（面板反复打开不重复全扫）
+    previewFile('cache-1.preview.jpg', 4 * KB, 1000)
+    expect((await storage.storageStats()).previews.files).toBe(first.previews.files)
+    // 清理入口（enforce）会失效缓存：下一次统计包含新文件
+    await storage.enforceStorageBudgets()
+    expect((await storage.storageStats()).previews.files).toBe(first.previews.files + 1)
+  })
+})
+
 describe('mapLimited 有界并发（OPT-46）', () => {
   it('结果与输入顺序一致且并发受限于给定值', async () => {
     let inflight = 0

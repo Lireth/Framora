@@ -18,7 +18,7 @@ import {
   sanitizeAdjustments,
   selectRedundantRows,
 } from './ipcLogic'
-import { MEDIA_EXTS, formatBytes, formatDateTime } from '@shared/formats'
+import { IMAGE_EXTS, MEDIA_EXTS, formatBytes, formatDateTime } from '@shared/formats'
 import {
   broadcastExport,
   broadcastLibraryChanged,
@@ -57,6 +57,7 @@ import {
   resolveRenameTarget,
   revertEdits,
   saveEdits,
+  watermarkLogoPath,
 } from './imageops'
 import { bumpExifMetaGeneration, clearExifMetaQueue } from './exifmeta'
 import { logsDir, logError } from './log'
@@ -194,6 +195,27 @@ export function registerIpc(): void {
       filters: [{ name: '照片 / 视频', extensions: [...MEDIA_EXTS] }],
     })
     return r.canceled ? null : r.filePaths
+  })
+
+  /** Logo 水印图片：主进程归一化为 PNG 并保存到应用数据目录（渲染层只传布尔开关，不传任意路径） */
+  handle('watermark:pickLogo', async (e) => {
+    const r = await showOpenDialogFor(e, {
+      title: '选择 Logo 图片（推荐透明 PNG）',
+      properties: ['openFile'],
+      filters: [{ name: '图片', extensions: [...IMAGE_EXTS] }],
+    })
+    const src = r.canceled ? undefined : r.filePaths[0]
+    if (!src) return null
+    await sharp(src, { failOn: 'none' })
+      .rotate()
+      .resize({ width: 1200, withoutEnlargement: true })
+      .png()
+      .toFile(watermarkLogoPath())
+    return true
+  })
+
+  handle('watermark:clearLogo', async () => {
+    await fs.promises.rm(watermarkLogoPath(), { force: true })
   })
 
   /* ---------- library ---------- */

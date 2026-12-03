@@ -155,14 +155,17 @@ export interface EditPreset {
   adjust: EditAdjustments
 }
 
-/** 文字水印（FEAT-11）：导出/转换管线末端合成 */
+/** 文字 / Logo 水印（FEAT-11）：导出/转换管线末端合成 */
 export interface WatermarkOptions {
+  /** 文字水印内容；使用 Logo 图片时可为空串 */
   text: string
   position: 'tl' | 'tr' | 'bl' | 'br' | 'center' | 'tile'
-  /** 字号 px（输出坐标系） */
+  /** 字号 px（输出坐标系，仅文字水印） */
   fontSize: number
   /** 不透明度 0-100 */
   opacity: number
+  /** 使用应用内已保存的 Logo 图片（经水印图片选择器归一化保存，渲染层只传布尔值） */
+  image?: boolean
 }
 
 export interface ExportOptions {
@@ -457,6 +460,7 @@ export const SETTING_WRITE_KEYS: ReadonlySet<string> = new Set([
   'theme',
   'viewState',
   'searchHistory',
+  'exportOptions',
 ])
 
 /** 渲染层可读键（settings:get 白名单）：undoStack/editPresets/windowBounds 等
@@ -466,6 +470,7 @@ export const SETTING_READ_KEYS: ReadonlySet<string> = new Set([
   'viewState',
   'searchHistory',
   'phashThreshold',
+  'exportOptions',
 ])
 
 /* ---------- 存储占用与预算 ---------- */
@@ -528,6 +533,8 @@ export const IPC_CHANNELS = [
   'dialog:pickFolder',
   'dialog:pickFiles',
   'dialog:pickExportDir',
+  'watermark:pickLogo',
+  'watermark:clearLogo',
   'library:listFolders',
   'library:importFolder',
   'library:importFiles',

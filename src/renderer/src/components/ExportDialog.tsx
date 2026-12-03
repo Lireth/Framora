@@ -4,6 +4,12 @@ import { useStore } from '../store'
 import { api } from '../lib/api'
 import { ConfirmDialog, GhostButton, Modal, PrimaryButton } from './ui'
 import type { EditPreset, WatermarkOptions } from '@shared/types'
+import {
+  DEFAULT_EXPORT_OPTIONS,
+  parseExportOptions,
+  serializeExportOptions,
+  type PersistedExportOptions,
+} from '../lib/exportOptions'
 import { cn } from './ui'
 
 type Fmt = 'original' | 'jpeg' | 'webp' | 'png' | 'avif'
@@ -30,6 +36,8 @@ export function ExportDialog(): React.JSX.Element | null {
   const [wmPos, setWmPos] = useState<'tl' | 'tr' | 'bl' | 'br' | 'center' | 'tile'>('br')
   const [wmSize, setWmSize] = useState(36)
   const [wmOpacity, setWmOpacity] = useState(60)
+  /** 使用应用内保存的 Logo 图片水印（图片本体由主进程保存，设置仅记录开关） */
+  const [wmImage, setWmImage] = useState(false)
   const [busy, setBusy] = useState(false)
   /** 删除当前选中预设的确认框（FEAT-19：此前预设只能存不能删） */
   const [delPresetOpen, setDelPresetOpen] = useState(false)
@@ -37,12 +45,36 @@ export function ExportDialog(): React.JSX.Element | null {
   useEffect(() => {
     if (open) {
       setDir('')
-      setFmt('jpeg')
-      setMaxSide(0)
-      setQuality(92)
-      setCropAspect(0)
-      setNameTemplate('{name}')
+      const d = DEFAULT_EXPORT_OPTIONS
+      setFmt(d.fmt)
+      setMaxSide(d.maxSide)
+      setQuality(d.quality)
+      setCropAspect(d.cropAspect)
+      setNameTemplate(d.nameTemplate)
       setPresetId('')
+      setWmText(d.wmText)
+      setWmPos(d.wmPos)
+      setWmSize(d.wmSize)
+      setWmOpacity(d.wmOpacity)
+      setWmImage(d.wmImage)
+      // 恢复上次导出/转换设置（含 Logo 开关）：固定规格的重复交付无需每次重配
+      api
+        .getSetting('exportOptions')
+        .then((raw) => {
+          const o = parseExportOptions(raw)
+          setFmt(o.fmt)
+          setMaxSide(o.maxSide)
+          setQuality(o.quality)
+          setCropAspect(o.cropAspect)
+          setNameTemplate(o.nameTemplate)
+          setPresetId(o.presetId)
+          setWmText(o.wmText)
+          setWmPos(o.wmPos)
+          setWmSize(o.wmSize)
+          setWmOpacity(o.wmOpacity)
+          setWmImage(o.wmImage)
+        })
+        .catch(() => undefined)
       api
         .listPresets()
         .then(setPresets)
@@ -59,15 +91,53 @@ export function ExportDialog(): React.JSX.Element | null {
     if (d) setDir(d)
   }
 
-  /** 水印参数组装：文本为空则不启用（FEAT-11） */
+  /** 水印参数组装：Logo 开关优先；文字为空且未启用 Logo 则不加水印（FEAT-11） */
   const buildWatermark = (): WatermarkOptions | undefined =>
-    wmText.trim()
-      ? { text: wmText.trim().slice(0, 60), position: wmPos, fontSize: wmSize, opacity: wmOpacity }
-      : undefined
+    wmImage
+      ? { text: '', image: true, position: wmPos, fontSize: wmSize, opacity: wmOpacity }
+      : wmText.trim()
+        ? { text: wmText.trim().slice(0, 60), position: wmPos, fontSize: wmSize, opacity: wmOpacity }
+        : undefined
+
+  /** 持久化本次设置（导出/转换启动时写回，下次打开自动恢复） */
+  const persistOptions = (): void => {
+    const payload: PersistedExportOptions = {
+      fmt,
+      maxSide,
+      quality,
+      cropAspect,
+      nameTemplate,
+      presetId,
+      wmText,
+      wmPos,
+      wmSize,
+      wmOpacity,
+      wmImage,
+    }
+    void api.setSetting('exportOptions', serializeExportOptions(payload)).catch(() => undefined)
+  }
+
+  const pickLogo = async (): Promise<void> => {
+    try {
+      const ok = await api.pickWatermarkLogo()
+      if (!ok) return
+      setWmImage(true)
+      useStore.getState().toast('success', 'Logo 水印已保存')
+    } catch (e) {
+      useStore.getState().toast('error', e instanceof Error ? e.message : '选择 Logo 失败')
+    }
+  }
+
+  const clearLogo = async (): Promise<void> => {
+    await api.clearWatermarkLogo().catch(() => undefined)
+    setWmImage(false)
+  }
+
   const run = async (): Promise<void> => {
     // 库内转换（FEAT-06）：导出到源文件夹（复用导出管线与防覆盖命名），
     // 完成后源文件移入应用内回收站（可还原）。整批一次 IPC（O14）
     if (isConvert) {
+      persistOptions()
       setBusy(true)
       try {
         const r = await api.convertPhotos(ids, {
@@ -103,6 +173,7 @@ export function ExportDialog(): React.JSX.Element | null {
       useStore.getState().toast('error', '请先选择导出位置')
       return
     }
+    persistOptions()
     setBusy(true)
     try {
       const r = await api.exportPhotos(ids, dir, {
@@ -303,15 +374,42 @@ export function ExportDialog(): React.JSX.Element | null {
         )}
 
         <div>
-          <p className="mb-1.5 text-[12px] text-ink3">文字水印（可选）</p>
-          <input
-            value={wmText}
-            onChange={(e) => setWmText(e.target.value)}
-            placeholder="水印文字，留空则不启用"
-            maxLength={60}
-            className="h-8 w-full rounded-md border border-line bg-panel px-2.5 text-xs outline-none focus:border-[var(--c-accent)]"
-          />
-          {wmText.trim() && (
+          <p className="mb-1.5 text-[12px] text-ink3">水印（文字或 Logo 图片，可选）</p>
+          <div className="mb-2 flex flex-wrap items-center gap-2">
+            <label className="flex items-center gap-1.5 text-[11.5px] text-ink2">
+              <input
+                type="checkbox"
+                checked={wmImage}
+                onChange={(e) => setWmImage(e.target.checked)}
+                className="accent-[var(--c-accent)]"
+              />
+              使用 Logo 图片水印
+            </label>
+            <button
+              onClick={() => void pickLogo()}
+              className="rounded-md border border-line px-2 py-1 text-[11px] text-ink2 hover:bg-hover hover:text-ink"
+            >
+              {wmImage ? '更换 Logo…' : '选择 Logo…'}
+            </button>
+            {wmImage && (
+              <button
+                onClick={() => void clearLogo()}
+                className="rounded-md border border-line px-2 py-1 text-[11px] text-ink3 hover:bg-hover hover:text-ink"
+              >
+                移除
+              </button>
+            )}
+          </div>
+          {!wmImage && (
+            <input
+              value={wmText}
+              onChange={(e) => setWmText(e.target.value)}
+              placeholder="水印文字，留空则不启用"
+              maxLength={60}
+              className="h-8 w-full rounded-md border border-line bg-panel px-2.5 text-xs outline-none focus:border-[var(--c-accent)]"
+            />
+          )}
+          {(wmText.trim() || wmImage) && (
             <div className="mt-2 space-y-2">
               <div className="flex gap-1.5">
                 {(
@@ -338,20 +436,22 @@ export function ExportDialog(): React.JSX.Element | null {
                   </button>
                 ))}
               </div>
-              <div>
-                <div className="mb-1 flex items-center justify-between text-[11px] text-ink3">
-                  <span>字号</span>
-                  <span>{wmSize}px</span>
+              {!wmImage && (
+                <div>
+                  <div className="mb-1 flex items-center justify-between text-[11px] text-ink3">
+                    <span>字号</span>
+                    <span>{wmSize}px</span>
+                  </div>
+                  <input
+                    type="range"
+                    min={12}
+                    max={200}
+                    value={wmSize}
+                    onChange={(e) => setWmSize(Number(e.target.value))}
+                    className="w-full"
+                  />
                 </div>
-                <input
-                  type="range"
-                  min={12}
-                  max={200}
-                  value={wmSize}
-                  onChange={(e) => setWmSize(Number(e.target.value))}
-                  className="w-full"
-                />
-              </div>
+              )}
               <div>
                 <div className="mb-1 flex items-center justify-between text-[11px] text-ink3">
                   <span>不透明度</span>

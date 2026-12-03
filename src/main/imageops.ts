@@ -2,6 +2,7 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { createHash } from 'node:crypto'
 import sharp from 'sharp'
+import { app } from 'electron'
 import {
   getPhotoRow,
   getSetting,
@@ -235,12 +236,25 @@ export async function exportPhotos(
             }
             // 编辑预设调整（FEAT-10）：与查看器保存同一套算子
             if (t.adjust) applyAdjustments(pipe, t.adjust)
-            // 文字水印（FEAT-11）：管线末端合成（重力作用于缩放后的最终画布）
+            // 水印（FEAT-11）：管线末端合成（重力作用于缩放后的最终画布）；
+            // Logo 图片由应用内保存（watermark:pickLogo 归一化写入），渲染层只传布尔开关
             if (t.watermark) {
               const out = await estimateOutDims(srcInput, t.orientation, t.maxSide)
-              const overlay = await watermarkSvg(t.watermark, out)
-              const gravity = watermarkGravity(t.watermark.position)
-              pipe = pipe.composite([{ input: overlay, ...(gravity ? { gravity } : {}) }])
+              if (t.watermark.image) {
+                const logo = await imageWatermark(t.watermark, out).catch((err) => {
+                  logError('watermark', err)
+                  return null
+                })
+                if (logo) {
+                  pipe = pipe.composite([
+                    { input: logo, ...(t.watermark.position === 'tile' ? { tile: true } : { gravity: watermarkGravity(t.watermark.position) }) }
+                  ])
+                }
+              } else {
+                const overlay = await watermarkSvg(t.watermark, out)
+                const gravity = watermarkGravity(t.watermark.position)
+                pipe = pipe.composite([{ input: overlay, ...(gravity ? { gravity } : {}) }])
+              }
             }
             const q = clamp(t.quality, 10, 100)
             if (t.fmt === 'jpeg') pipe = pipe.jpeg({ quality: q })
@@ -358,6 +372,49 @@ async function estimateOutDims(
     h = Math.max(1, Math.round(h * k))
   }
   return { w: Math.max(1, w), h: Math.max(1, h) }
+}
+
+/** 应用内保存的 Logo 水印图片（watermark:pickLogo 归一化为 PNG 写入） */
+export function watermarkLogoPath(): string {
+  return path.join(app.getPath('userData'), 'watermark-logo.png')
+}
+
+/**
+ * Logo 水印（FEAT-11 增强）：按输出画布宽度的 18% 等比缩放，透明度经 alpha 蒙版乘算；
+ * 文件缺失或解码失败返回 null（导出继续，不因水印问题中断整批）。
+ */
+async function imageWatermark(
+  wm: WatermarkOptions,
+  out: { w: number; h: number }
+): Promise<Buffer | null> {
+  const file = watermarkLogoPath()
+  if (!fs.existsSync(file)) return null
+  const src = sharp(file, { failOn: 'none' })
+  const meta = await src.metadata()
+  const width = Math.max(24, Math.round(out.w * 0.18))
+  const ratio = (meta.height ?? 1) / Math.max(1, meta.width ?? 1)
+  const height = Math.max(1, Math.round(width * ratio))
+  let logo = await src.resize({ width, height, fit: 'fill' }).ensureAlpha().png().toBuffer()
+  const opacity = clamp(wm.opacity, 1, 100) / 100
+  if (opacity < 1) {
+    logo = await sharp(logo)
+      .composite([
+        {
+          input: {
+            create: {
+              width,
+              height,
+              channels: 4 as const,
+              background: { r: 0, g: 0, b: 0, alpha: opacity }
+            }
+          },
+          blend: 'dest-in'
+        }
+      ])
+      .png()
+      .toBuffer()
+  }
+  return logo
 }
 
 /**

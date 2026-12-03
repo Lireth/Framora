@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync } from 'node:fs'
+import { mkdtempSync, readFileSync, writeFileSync, existsSync, readdirSync, rmSync } from 'node:fs'
 import fs from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
@@ -559,5 +559,55 @@ describe('导出中心裁剪（FEAT-22）', () => {
     const meta = await sharp(path.join(dest, 'crop-same.png')).metadata()
     expect(meta.width).toBe(40)
     expect(meta.height).toBe(40)
+  })
+})
+
+describe('Logo 图片水印（FEAT-11 增强）', () => {
+  it('使用应用内保存的 Logo 合成到导出副本（右下角出现 Logo 颜色）', async () => {
+    const logoPath = path.join(tmpdir(), 'watermark-logo.png')
+    await sharp({
+      create: { width: 100, height: 50, channels: 4, background: { r: 255, g: 0, b: 0, alpha: 1 } }
+    })
+      .png()
+      .toFile(logoPath)
+    await sharp({ create: { width: 400, height: 300, channels: 3, background: '#ffffff' } })
+      .jpeg()
+      .toFile(path.join(srcDir, 'wm-white.jpg'))
+    addRow({ id: 900, file: 'wm-white.jpg' })
+
+    const dest = mkdtempSync(path.join(tmpdir(), 'framora-wm-'))
+    const r = await exportPhotos([900], dest, {
+      format: 'jpeg',
+      watermark: { text: '', image: true, position: 'br', fontSize: 36, opacity: 100 }
+    })
+    expect(r.exported).toBe(1)
+
+    const { data, info } = await sharp(path.join(dest, 'wm-white.jpg'))
+      .raw()
+      .toBuffer({ resolveWithObject: true })
+    let red = 0
+    for (let y = Math.floor(info.height * 0.7); y < info.height; y++) {
+      for (let x = Math.floor(info.width * 0.7); x < info.width; x++) {
+        const i = (y * info.width + x) * info.channels
+        if (data[i] > 180 && data[i + 1] < 80 && data[i + 2] < 80) red++
+      }
+    }
+    expect(red).toBeGreaterThan(50)
+    rmSync(logoPath, { force: true })
+  })
+
+  it('Logo 文件缺失时导出继续，不中断整批', async () => {
+    rmSync(path.join(tmpdir(), 'watermark-logo.png'), { force: true })
+    await sharp({ create: { width: 200, height: 120, channels: 3, background: '#ffffff' } })
+      .jpeg()
+      .toFile(path.join(srcDir, 'wm-plain.jpg'))
+    addRow({ id: 901, file: 'wm-plain.jpg' })
+
+    const dest = mkdtempSync(path.join(tmpdir(), 'framora-wm2-'))
+    const r = await exportPhotos([901], dest, {
+      format: 'jpeg',
+      watermark: { text: '', image: true, position: 'br', fontSize: 36, opacity: 60 }
+    })
+    expect(r).toEqual({ exported: 1, failed: 0 })
   })
 })

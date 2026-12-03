@@ -86,6 +86,9 @@ export const api = {
   pickFolder: (): Promise<string | null> => call('dialog:pickFolder'),
   pickFiles: (): Promise<string[] | null> => call('dialog:pickFiles'),
   pickExportDir: (): Promise<string | null> => call('dialog:pickExportDir'),
+  /** 选择并保存 Logo 水印图片（主进程归一化为 PNG；取消返回 null） */
+  pickWatermarkLogo: (): Promise<boolean | null> => call('watermark:pickLogo'),
+  clearWatermarkLogo: (): Promise<void> => call('watermark:clearLogo'),
 
   listFolders: (): Promise<FolderInfo[]> => call('library:listFolders'),
   importFolder: (p: string): Promise<ImportResult> => call('library:importFolder', p),

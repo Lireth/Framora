@@ -33,6 +33,7 @@ vi.mock('../src/main/scanner', () => ({
 import {
   exportPhotos,
   pickName,
+  resolveRenameTarget,
   saveEdits,
   cancelExport,
   revertEdits,
@@ -158,6 +159,50 @@ describe('pickName 导出命名防覆盖', () => {
     const again = pickName(dir, 'IMG_1001', 'jpg', used)
     expect(again.outPath.toLowerCase()).not.toBe(r.outPath.toLowerCase())
     expect(existsSync(again.outPath)).toBe(false)
+  })
+})
+
+describe('批量改名目标解析（O6 抽取）', () => {
+  const dir = path.join('C:', 'pics')
+  const row = {
+    path: path.join(dir, 'a.jpg'),
+    name: 'a.jpg',
+    taken_at: Date.parse('2026-01-02T03:04:05Z'),
+    imported_at: Date.parse('2026-02-03T00:00:00Z'),
+  }
+
+  it('应用模板并保留原扩展名', () => {
+    expect(resolveRenameTarget(row, 'photo-{index}', 4, new Set(), () => false)).toEqual({
+      kind: 'rename',
+      newPath: path.join(dir, 'photo-005.jpg'),
+      newName: 'photo-005.jpg',
+    })
+  })
+
+  it('模板产生同名（含大小写变体）时判 unchanged，不做无意义 rename', () => {
+    expect(resolveRenameTarget(row, '{name}', 0, new Set(), () => false)).toEqual({
+      kind: 'skip',
+      reason: 'unchanged',
+    })
+    const upper = { ...row, path: path.join(dir, 'A.JPG'), name: 'A.JPG' }
+    expect(resolveRenameTarget(upper, '{name}', 0, new Set(), () => false).kind).toBe('skip')
+  })
+
+  it('本批已占用或磁盘已存在时判 conflict，绝不覆盖', () => {
+    const target = path.join(dir, 'photo-001.jpg')
+    expect(
+      resolveRenameTarget(row, 'photo-{index}', 0, new Set([target.toLowerCase()]), () => false)
+    ).toEqual({ kind: 'skip', reason: 'conflict' })
+    expect(resolveRenameTarget(row, 'photo-{index}', 0, new Set(), (p) => p === target)).toEqual({
+      kind: 'skip',
+      reason: 'conflict',
+    })
+  })
+
+  it('Windows 非法字符被替换为下划线', () => {
+    const d = resolveRenameTarget(row, 'a/b:c*?', 0, new Set(), () => false)
+    expect(d.kind).toBe('rename')
+    if (d.kind === 'rename') expect(d.newName).toBe('a_b_c__.jpg')
   })
 })
 

@@ -5,6 +5,7 @@ import type {
   CleanupResult,
   DeleteResult,
   EditSpec,
+  EventChannel,
   ExifData,
   EditPreset,
   ExportOptions,
@@ -194,13 +195,7 @@ export const api = {
   getUpdateState: (): Promise<UpdateState> => call('update:getState'),
 }
 
-export type EventChannel =
-  | 'evt:scan'
-  | 'evt:thumbBatch'
-  | 'evt:watch'
-  | 'evt:library'
-  | 'evt:export'
-  | 'evt:update'
-  | 'evt:maximize'
+/** 事件通道类型与主进程回推清单同源（O8）：注册表在 @shared/types */
+export type { EventChannel }
 export const onEvent = (channel: EventChannel, cb: (data: never) => void): (() => void) =>
   window.framora.on(channel, cb as (data: unknown) => void)

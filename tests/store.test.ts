@@ -1,0 +1,198 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest'
+import type { PhotoLite } from '@shared/types'
+
+/** 渲染层数据层测试（O7）：store 在 node 环境即可测——不渲染组件，只验证状态机 */
+const apiMock = vi.hoisted(() => ({
+  queryPhotos: vi.fn(),
+  queryPhotoIds: vi.fn(),
+  listFolders: vi.fn(),
+  listTags: vi.fn(),
+  listAlbums: vi.fn(),
+  listSmartAlbums: vi.fn(),
+  stats: vi.fn(),
+  peekUndo: vi.fn(),
+  performUndo: vi.fn(),
+  getSetting: vi.fn(),
+  setSetting: vi.fn(),
+  info: vi.fn(),
+}))
+
+vi.mock('../src/renderer/src/lib/api', () => ({ api: apiMock, onEvent: vi.fn() }))
+
+import { photoIndexOf, useStore } from '../src/renderer/src/store'
+
+function photo(id: number, patch: Partial<PhotoLite> = {}): PhotoLite {
+  return {
+    id,
+    path: `C:/lib/${id}.jpg`,
+    name: `${id}.jpg`,
+    ext: 'jpg',
+    size: 1000,
+    folder_id: 1,
+    rating: 0,
+    width: 100,
+    height: 100,
+    taken_at: null,
+    imported_at: id,
+    thumb_status: 0,
+    thumb_ts: 0,
+    missing: 0,
+    orientation: 0,
+    ...patch,
+  }
+}
+
+const initial = useStore.getState()
+
+beforeEach(() => {
+  useStore.setState(initial, true)
+  vi.resetAllMocks()
+})
+
+describe('photoIndexOf', () => {
+  it('按数组建立 id→下标映射，null / 不存在返回 -1', () => {
+    const list = [photo(5), photo(9)]
+    expect(photoIndexOf(list, 9)).toBe(1)
+    expect(photoIndexOf(list, 5)).toBe(0)
+    expect(photoIndexOf(list, 1)).toBe(-1)
+    expect(photoIndexOf(list, null)).toBe(-1)
+  })
+})
+
+describe('选择模型', () => {
+  it('范围选择以锚点为起点补齐区间（含两端）', () => {
+    useStore.setState({
+      photos: [1, 2, 3, 4, 5].map((i) => photo(i)),
+      anchorId: 2,
+      selection: new Set([2]),
+    })
+    useStore.getState().toggleSelect(4, { range: true })
+    expect([...useStore.getState().selection].sort()).toEqual([2, 3, 4])
+  })
+
+  it('additive 为切换语义，并更新锚点', () => {
+    useStore.setState({ photos: [photo(1), photo(2)] })
+    useStore.getState().toggleSelect(2, { additive: true })
+    expect([...useStore.getState().selection]).toEqual([2])
+    expect(useStore.getState().anchorId).toBe(2)
+    useStore.getState().toggleSelect(2, { additive: true })
+    expect([...useStore.getState().selection]).toEqual([])
+  })
+
+  it('普通点击清空既有选择，仅保留目标项', () => {
+    useStore.setState({ photos: [photo(1), photo(2)], selection: new Set([1, 2]) })
+    useStore.getState().toggleSelect(1)
+    expect([...useStore.getState().selection]).toEqual([1])
+  })
+
+  it('全选以主进程返回的完整 id 集为准（不受已加载分页限制）', async () => {
+    apiMock.queryPhotoIds.mockResolvedValueOnce([1, 2, 3, 4, 5])
+    await useStore.getState().selectAll()
+    expect([...useStore.getState().selection].sort()).toEqual([1, 2, 3, 4, 5])
+    expect(useStore.getState().anchorId).toBeNull()
+  })
+})
+
+describe('查询与分页', () => {
+  it('同条件刷新保持已加载深度，条件变化才回首页（O11）', async () => {
+    apiMock.queryPhotos.mockResolvedValueOnce({ items: [photo(1)], total: 1 })
+    await useStore.getState().refreshPhotos()
+    expect(apiMock.queryPhotos).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 500 }))
+
+    // 模拟已翻到第 3 页
+    const loaded = Array.from({ length: 1200 }, (_, i) => photo(i + 1))
+    useStore.setState({ photos: loaded, total: 1200 })
+    apiMock.queryPhotos.mockResolvedValueOnce({ items: loaded, total: 1200 })
+    await useStore.getState().refreshPhotos()
+    expect(apiMock.queryPhotos).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 1200 }))
+
+    // 过滤条件变化：回到首页大小
+    useStore.setState({ keyword: '写真' })
+    apiMock.queryPhotos.mockResolvedValueOnce({ items: [photo(1)], total: 1 })
+    await useStore.getState().refreshPhotos()
+    expect(apiMock.queryPhotos).toHaveBeenLastCalledWith(expect.objectContaining({ limit: 500 }))
+  })
+
+  it('补页按 id 去重后拼接，并更新 hasMore', async () => {
+    useStore.setState({ photos: [photo(1), photo(2)], total: 3, hasMore: true })
+    apiMock.queryPhotos.mockResolvedValueOnce({ items: [photo(2), photo(3)], total: 3 })
+    await useStore.getState().loadMorePhotos()
+    const s = useStore.getState()
+    expect(s.photos.map((p) => p.id)).toEqual([1, 2, 3])
+    expect(s.hasMore).toBe(false)
+    expect(apiMock.queryPhotos).toHaveBeenLastCalledWith(expect.objectContaining({ offset: 2 }))
+  })
+
+  it('查询失败进入可重试错误态而非误导性空态', async () => {
+    apiMock.queryPhotos.mockRejectedValueOnce(new Error('查询失败'))
+    await useStore.getState().refreshPhotos()
+    expect(useStore.getState().photosError).toBe('查询失败')
+    expect(useStore.getState().loading).toBe(false)
+  })
+})
+
+describe('缩略图事件切片（OPT-41）', () => {
+  it('事件 32ms 合批后写入独立切片，并重算待生成计数', () => {
+    vi.useFakeTimers()
+    try {
+      useStore.setState({ photos: [photo(1), photo(2)] })
+      useStore.getState().applyThumbEvents([
+        { id: 1, status: 'ok' },
+        { id: 2, status: 'fail' },
+      ])
+      // 合批窗口内不落状态，避免导入期逐条重渲染
+      expect(useStore.getState().thumbStatus.size).toBe(0)
+      vi.advanceTimersByTime(40)
+      expect(useStore.getState().thumbStatus.get(1)?.status).toBe(1)
+      expect(useStore.getState().thumbStatus.get(2)?.status).toBe(2)
+      expect(useStore.getState().pendingThumbCount).toBe(0)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('patch 缩略图状态时丢弃同 id 的事件覆盖，避免旧事件压过行值', () => {
+    useStore.setState({
+      photos: [photo(1), photo(2)],
+      thumbStatus: new Map([
+        [1, { status: 1, ts: 5 }],
+        [2, { status: 1, ts: 6 }],
+      ]),
+    })
+    useStore.getState().patchPhotos([1], { thumb_status: 0 })
+    expect(useStore.getState().thumbStatus.has(1)).toBe(false)
+    expect(useStore.getState().thumbStatus.has(2)).toBe(true)
+    expect(useStore.getState().photos[0].thumb_status).toBe(0)
+  })
+})
+
+describe('查看器与导航', () => {
+  it('方向键导航按列数换算行列位移', () => {
+    useStore.setState({
+      photos: Array.from({ length: 12 }, (_, i) => photo(i + 1)),
+      gridCols: 4,
+      anchorId: 1,
+      selection: new Set([1]),
+    })
+    useStore.getState().navigateGrid(1, 0)
+    expect(useStore.getState().anchorId).toBe(2)
+    useStore.getState().navigateGrid(0, 1)
+    expect(useStore.getState().anchorId).toBe(6)
+  })
+
+  it('幻灯片在末张回绕到首张', () => {
+    useStore.setState({ photos: [photo(1), photo(2)], activeId: 2 })
+    useStore.getState().slideshowNext()
+    expect(useStore.getState().activeId).toBe(1)
+  })
+})
+
+describe('提示去重', () => {
+  it('同类型同文案不重复堆叠（OPT-49）', () => {
+    useStore.getState().toast('error', '保存失败')
+    useStore.getState().toast('error', '保存失败')
+    expect(useStore.getState().toasts).toHaveLength(1)
+    useStore.getState().toast('success', '保存失败')
+    expect(useStore.getState().toasts).toHaveLength(2)
+  })
+})

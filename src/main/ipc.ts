@@ -11,6 +11,7 @@ import type {
   SaveDialogReturnValue,
 } from 'electron'
 import * as db from './db'
+import { findOwnerFolder, parsePresets, sanitizeAdjustments, selectRedundantRows } from './ipcLogic'
 import { IMAGE_EXTS, formatBytes, formatDateTime } from '@shared/formats'
 import {
   broadcastLibraryChanged,
@@ -36,7 +37,6 @@ import {
 import { bumpPhashGeneration } from './phash'
 import { reconcileWatchers, startWatcher, stopAllWatchers, stopWatcher } from './watcher'
 import {
-  applyTemplate,
   cancelExport,
   cleanupOrphanBackups,
   clearAllBackups,
@@ -46,6 +46,7 @@ import {
   pickName,
   rekeyEditBackupsBatch,
   removePhotoBackups,
+  resolveRenameTarget,
   revertEdits,
   saveEdits,
 } from './imageops'
@@ -67,11 +68,10 @@ import {
 } from './updater'
 import type {
   DeleteResult,
-  EditAdjustments,
   EditSpec,
   ExportOptions,
   EditPreset,
-  FolderInfo,
+  IpcChannel,
   MetaPair,
   PhotoQuery,
   SmartAlbumQuery,
@@ -92,33 +92,9 @@ const undoStore = new UndoStore({
 
 /* ---------- 编辑预设（FEAT-10）---------- */
 
+/** 预设解析为纯逻辑（O6 抽取至 ipcLogic）：脏 JSON / 非法条目逐条丢弃 */
 function readPresets(): EditPreset[] {
-  try {
-    const raw = db.getSetting('editPresets')
-    if (!raw) return []
-    const list = JSON.parse(raw) as unknown
-    if (!Array.isArray(list)) return []
-    return list.flatMap((x) => {
-      const p = x as Partial<EditPreset>
-      if (!p || typeof p.id !== 'string' || typeof p.name !== 'string' || !p.name.trim()) return []
-      return [{ id: p.id, name: p.name, adjust: sanitizeAdjustments(p.adjust) }]
-    })
-  } catch {
-    return []
-  }
-}
-
-function sanitizeAdjustments(a: EditAdjustments | undefined): EditAdjustments {
-  const clamp100 = (v: unknown, lo: number, hi: number): number | undefined =>
-    typeof v === 'number' && Number.isFinite(v) ? Math.min(hi, Math.max(lo, v)) : undefined
-  return {
-    brightness: clamp100(a?.brightness, -100, 100),
-    contrast: clamp100(a?.contrast, -100, 100),
-    saturation: clamp100(a?.saturation, -100, 100),
-    temperature: clamp100(a?.temperature, -100, 100),
-    tint: clamp100(a?.tint, -100, 100),
-    sharpen: clamp100(a?.sharpen, 0, 100),
-  }
+  return parsePresets(db.getSetting('editPresets'))
 }
 
 /* ---------- 对话框宿主窗口（OPT-46） ----------
@@ -145,12 +121,23 @@ function showSaveDialogFor(
   return win ? dialog.showSaveDialog(win, options) : dialog.showSaveDialog(options)
 }
 
+/**
+ * handler 注册包装（O8）：通道名受 shared 注册表 `IpcChannel` 约束——handler 名
+ * 不在 IPC_CHANNELS 中即编译失败，preload 白名单与主进程实现不再可能漂移。
+ */
+function handle(
+  channel: IpcChannel,
+  listener: (event: IpcMainInvokeEvent, ...args: any[]) => unknown,
+): void {
+  ipcMain.handle(channel, listener)
+}
+
 export function registerIpc(): void {
   // 旧版编辑备份（裸 id 命名）按当前库一次性重绑定到路径哈希命名（O3）
   migrateLegacyEditBackups()
   undoStore.load()
 
-  ipcMain.handle('app:info', () => ({
+  handle('app:info', () => ({
     version: app.getVersion(),
     electron: process.versions.electron,
     platform: process.platform,
@@ -159,22 +146,22 @@ export function registerIpc(): void {
   /* ---------- settings ---------- */
   // 读侧白名单（OPT-47）：键注册表在 shared/types（与写侧 OPT-32 同源可测），
   // undoStack/editPresets/windowBounds 等主进程内部状态不暴露原文
-  ipcMain.handle('settings:get', (_e, key: string) =>
+  handle('settings:get', (_e, key: string) =>
     typeof key === 'string' && SETTING_READ_KEYS.has(key) ? db.getSetting(key) : null
   )
-  ipcMain.handle('settings:set', (_e, key: string, value: string) => {
+  handle('settings:set', (_e, key: string, value: string) => {
     if (!SETTING_WRITE_KEYS.has(key) || typeof value !== 'string') return
     db.setSetting(key, value)
   })
 
   /* ---------- storage（占用统计与预算清理） ---------- */
-  ipcMain.handle('storage:stats', () => storageStats())
-  ipcMain.handle('storage:setLimits', (_e, limits: StorageLimits) => setStorageLimits(limits))
-  ipcMain.handle('storage:cleanPreviews', () => cleanAllPreviews())
-  ipcMain.handle('storage:enforce', () => enforceStorageBudgets())
+  handle('storage:stats', () => storageStats())
+  handle('storage:setLimits', (_e, limits: StorageLimits) => setStorageLimits(limits))
+  handle('storage:cleanPreviews', () => cleanAllPreviews())
+  handle('storage:enforce', () => enforceStorageBudgets())
 
   /* ---------- dialogs ---------- */
-  ipcMain.handle('dialog:pickFolder', async (e) => {
+  handle('dialog:pickFolder', async (e) => {
     const r = await showOpenDialogFor(e, {
       title: '选择包含照片的文件夹',
       properties: ['openDirectory', 'createDirectory'],
@@ -182,7 +169,7 @@ export function registerIpc(): void {
     return r.canceled ? null : r.filePaths[0]
   })
 
-  ipcMain.handle('dialog:pickExportDir', async (e) => {
+  handle('dialog:pickExportDir', async (e) => {
     const r = await showOpenDialogFor(e, {
       title: '选择导出位置',
       properties: ['openDirectory', 'createDirectory'],
@@ -190,7 +177,7 @@ export function registerIpc(): void {
     return r.canceled ? null : r.filePaths[0]
   })
 
-  ipcMain.handle('dialog:pickFiles', async (e) => {
+  handle('dialog:pickFiles', async (e) => {
     const r = await showOpenDialogFor(e, {
       title: '选择要导入的照片',
       properties: ['openFile', 'multiSelections'],
@@ -200,9 +187,9 @@ export function registerIpc(): void {
   })
 
   /* ---------- library ---------- */
-  ipcMain.handle('library:listFolders', () => listFolders())
+  handle('library:listFolders', () => listFolders())
 
-  ipcMain.handle('library:importFolder', async (_e, folderPath: string) => {
+  handle('library:importFolder', async (_e, folderPath: string) => {
     // 新注册 / 待复活的文件夹先挂监听再扫描（OPT-17）：消除「扫描完成 → watcher
     // 启动」窗口内新建/删除事件的同步盲区（此窗口内新建的文件直到下次手动重扫
     // 才会被索引）。ignoreInitial 保证挂载本身不触发导入；扫描内部复用此处注册
@@ -221,7 +208,7 @@ export function registerIpc(): void {
     return result
   })
 
-  ipcMain.handle('library:importFiles', async (e, filePaths: string[]) => {
+  handle('library:importFiles', async (e, filePaths: string[]) => {
     // 拖入/选择可能混合文件与文件夹：按真实类型分流（渲染层拿不到可靠的目录标记）
     const { dirs, files, skipped: classifySkipped } = await splitImportPaths(filePaths)
     let skipped = classifySkipped
@@ -305,16 +292,16 @@ export function registerIpc(): void {
     return { indexed: added.filter(Boolean).length, copied, skipped, folders }
   })
 
-  ipcMain.handle('library:rescan', async (_e, folderId: number) => {
+  handle('library:rescan', async (_e, folderId: number) => {
     const folders = listFolders()
     const folder = folders.find((f) => f.id === folderId)
     if (!folder) throw new Error('文件夹不存在')
     return importFolder(folder.path)
   })
 
-  ipcMain.handle('library:cancelScan', () => cancelScan())
+  handle('library:cancelScan', () => cancelScan())
 
-  ipcMain.handle('library:removeFolder', async (_e, folderId: number) => {
+  handle('library:removeFolder', async (_e, folderId: number) => {
     await stopWatcher(folderId)
     // 软删除：照片行、标签/相册关系、缩略图全部保留，撤销时无需重建
     const info = db.softRemoveFolder(folderId)
@@ -324,12 +311,12 @@ export function registerIpc(): void {
     return { removed: info.photos }
   })
 
-  ipcMain.handle('library:stats', () => db.libraryStats())
-  ipcMain.handle('library:distribution', () => db.libraryDistribution())
+  handle('library:stats', () => db.libraryStats())
+  handle('library:distribution', () => db.libraryDistribution())
 
   /* ---------- 编辑预设（FEAT-10）：持久化在 settings 的 editPresets 键 ---------- */
-  ipcMain.handle('presets:list', () => readPresets())
-  ipcMain.handle('presets:save', (_e, preset: EditPreset) => {
+  handle('presets:list', () => readPresets())
+  handle('presets:save', (_e, preset: EditPreset) => {
     const name = typeof preset?.name === 'string' ? preset.name.trim().slice(0, 40) : ''
     if (!name) throw new Error('预设名称不能为空')
     // id 必须为字符串（OPT-47）：非字符串 id 曾被原样存入 JSON
@@ -340,14 +327,14 @@ export function registerIpc(): void {
     db.setSetting('editPresets', JSON.stringify(list))
     return list
   })
-  ipcMain.handle('presets:delete', (_e, id: string) => {
+  handle('presets:delete', (_e, id: string) => {
     const list = readPresets().filter((x) => x.id !== id)
     db.setSetting('editPresets', JSON.stringify(list))
     return list
   })
 
   /** 导出索引库备份为单文件 */
-  ipcMain.handle('library:exportBackup', async (e) => {
+  handle('library:exportBackup', async (e) => {
     const d = new Date()
     const pad = (n: number): string => String(n).padStart(2, '0')
     const defaultName = `framora-backup-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}.db`
@@ -362,7 +349,7 @@ export function registerIpc(): void {
   })
 
   /** 用备份文件替换当前索引库，并重挂监听、补建缺失缩略图 */
-  ipcMain.handle('library:importBackup', async (e) => {
+  handle('library:importBackup', async (e) => {
     const r = await showOpenDialogFor(e, {
       title: '选择索引库备份文件',
       properties: ['openFile'],
@@ -406,30 +393,21 @@ export function registerIpc(): void {
   })
 
   /** 重复治理：每组保留一张（最佳=体积最大，其次最早；最早=导入时间最早），选中其余冗余项 */
-  ipcMain.handle('duplicates:selectRedundant', async (_e, mode: 'best' | 'oldest') => {
+  handle('duplicates:selectRedundant', async (_e, mode: 'best' | 'oldest') => {
     const clusters = await db.duplicateClusters()
     // 一次分块 IN 批量取行 + 内存按 id 索引：替代逐簇 N+1 点查（万级重复照片曾达数千次点查）（OPT-43）
     const rows = db.listPhotoRowsByIds(clusters.flat())
-    const byId = new Map(rows.map((r) => [r.id, r]))
-    const redundant: number[] = []
-    for (const cluster of clusters) {
-      const members = cluster
-        .map((id) => byId.get(id))
-        .filter((r): r is NonNullable<typeof r> => r !== undefined)
-      if (members.length < 2) continue
-      const keeper = members.reduce((a, b) => {
-        // best：体积最大优先，其次最早导入；oldest：最早导入优先；并列取 id 小者
-        if (mode === 'best' && b.size !== a.size) return b.size > a.size ? b : a
-        if (b.imported_at !== a.imported_at) return b.imported_at < a.imported_at ? b : a
-        return b.id < a.id ? b : a
-      })
-      for (const r of members) if (r.id !== keeper.id) redundant.push(r.id)
-    }
-    return { ids: redundant, clusters: clusters.length }
+    // 保留策略为纯逻辑（O6 抽取至 ipcLogic），此层只负责取数与组装
+    const ids = selectRedundantRows(
+      clusters,
+      new Map(rows.map((r) => [r.id, r])),
+      mode
+    )
+    return { ids, clusters: clusters.length }
   })
 
   /** 相似度阈值（汉明距离上限）：保存设置并置脏聚类缓存，下次查询按新阈值重算 */
-  ipcMain.handle('duplicates:setThreshold', (_e, v: number) => {
+  handle('duplicates:setThreshold', (_e, v: number) => {
     if (!Number.isFinite(v)) return db.phashThreshold()
     const clamped = Math.min(12, Math.max(2, Math.floor(v)))
     db.setSetting('phashThreshold', String(clamped))
@@ -439,17 +417,17 @@ export function registerIpc(): void {
 
   /* ---------- photos ---------- */
   // 地点视图数据源（FEAT-07）
-  ipcMain.handle('photos:geo', () => db.listGeoPhotos())
+  handle('photos:geo', () => db.listGeoPhotos())
 
-  ipcMain.handle('photos:query', (_e, q: PhotoQuery) =>
+  handle('photos:query', (_e, q: PhotoQuery) =>
     q.scope === 'duplicates' ? db.queryDuplicates(q) : db.queryPhotos(q),
   )
-  ipcMain.handle('photos:queryIds', (_e, q: PhotoQuery) =>
+  handle('photos:queryIds', (_e, q: PhotoQuery) =>
     q.scope === 'duplicates' ? db.duplicatePhotoIds() : db.queryPhotoIds(q),
   )
-  ipcMain.handle('photos:get', (_e, id: number) => db.getPhotoRecord(id))
+  handle('photos:get', (_e, id: number) => db.getPhotoRecord(id))
 
-  ipcMain.handle(
+  handle(
     'photos:updateMeta',
     (
       _e,
@@ -466,7 +444,7 @@ export function registerIpc(): void {
     },
   )
 
-  ipcMain.handle('photos:metadata', async (_e, id: number) => {
+  handle('photos:metadata', async (_e, id: number) => {
     const row = db.getPhotoRecord(id)
     if (!row) throw new Error('照片不存在')
     const pairs: MetaPair[] = [
@@ -529,7 +507,7 @@ export function registerIpc(): void {
     return { pairs }
   })
 
-  ipcMain.handle('photos:delete', async (_e, ids: number[]) => {
+  handle('photos:delete', async (_e, ids: number[]) => {
     // 软删除：索引移入回收站视图，磁盘文件保留在原位置，可随时还原或彻底删除
     const n = db.softDeletePhotos(ids)
     broadcastLibraryChanged()
@@ -571,38 +549,38 @@ export function registerIpc(): void {
     return { deleted: okIds.length, failed }
   }
 
-  ipcMain.handle('photos:restore', (_e, ids: number[]) => {
+  handle('photos:restore', (_e, ids: number[]) => {
     const restored = db.restorePhotos(ids)
     broadcastLibraryChanged()
     return { restored }
   })
 
-  ipcMain.handle('photos:purge', async (_e, ids: number[]) => {
+  handle('photos:purge', async (_e, ids: number[]) => {
     // 仅允许彻底删除已在回收站中的照片（安全过滤）
     return purgePhotoRows(await db.listDeletedRows(ids))
   })
 
-  ipcMain.handle('photos:emptyTrash', async () => purgePhotoRows(db.listAllDeletedRows()))
+  handle('photos:emptyTrash', async () => purgePhotoRows(db.listAllDeletedRows()))
 
-  ipcMain.handle('photos:export', async (_e, ids: number[], destDir: string, opts: ExportOptions) =>
+  handle('photos:export', async (_e, ids: number[], destDir: string, opts: ExportOptions) =>
     exportPhotos(ids, destDir, opts),
   )
 
-  ipcMain.handle('photos:cancelExport', () => cancelExport())
+  handle('photos:cancelExport', () => cancelExport())
 
-  ipcMain.handle('photos:saveEdits', async (_e, id: number, edit: EditSpec) => {
+  handle('photos:saveEdits', async (_e, id: number, edit: EditSpec) => {
     await saveEdits(id, edit)
     return db.getPhotoRecord(id)
   })
 
-  ipcMain.handle('photos:revert', async (_e, id: number, backupName?: string) => {
+  handle('photos:revert', async (_e, id: number, backupName?: string) => {
     await revertEdits(id, backupName)
     return db.getPhotoRecord(id)
   })
 
-  ipcMain.handle('photos:listBackups', async (_e, id: number) => listBackups(id))
+  handle('photos:listBackups', async (_e, id: number) => listBackups(id))
 
-  ipcMain.handle('photos:openInExplorer', (_e, id: number) => {
+  handle('photos:openInExplorer', (_e, id: number) => {
     const row = db.getPhotoRow(id)
     if (!row) return
     shell.showItemInFolder(row.path)
@@ -610,33 +588,33 @@ export function registerIpc(): void {
 
   // 在系统浏览器打开 OpenStreetMap 定位照片拍摄地点：渲染层只传坐标数值，
   // URL 在主进程构造，不拼入任意字符串
-  ipcMain.handle('photos:openInMap', (_e, lat: number, lon: number) => {
+  handle('photos:openInMap', (_e, lat: number, lon: number) => {
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return
     if (Math.abs(lat) > 90 || Math.abs(lon) > 180) return
     const url = `https://www.openstreetmap.org/?mlat=${lat}&mlon=${lon}#map=16/${lat}/${lon}`
     void shell.openExternal(url)
   })
 
-  ipcMain.handle('photos:regenerateThumb', (_e, id: number) => {
+  handle('photos:regenerateThumb', (_e, id: number) => {
     db.setThumbStatus(id, 0)
     // 用户显式请求：以紧急优先级入队，不排在批量导入之后
     enqueueThumb(id, 'urgent')
   })
 
-  ipcMain.handle('thumbs:rebuildAll', () => rebuildAllThumbs())
+  handle('thumbs:rebuildAll', () => rebuildAllThumbs())
 
-  ipcMain.handle('thumbs:cleanupOrphans', () => cleanupOrphanThumbs())
+  handle('thumbs:cleanupOrphans', () => cleanupOrphanThumbs())
 
-  ipcMain.handle('thumbs:clearQueue', () => clearThumbQueue())
+  handle('thumbs:clearQueue', () => clearThumbQueue())
 
   /* ---------- undo（元数据软删除撤销） ---------- */
 
-  ipcMain.handle('undo:peek', () => undoStore.peek())
+  handle('undo:peek', () => undoStore.peek())
 
   // 撤销历史（FEAT-24）：栈顶在前，仅供状态栏历史展示（撤销仍按栈顶顺序执行）
-  ipcMain.handle('undo:list', () => undoStore.list())
+  handle('undo:list', () => undoStore.list())
 
-  ipcMain.handle('undo:perform', async () => {
+  handle('undo:perform', async () => {
     const entry = undoStore.peek()
     if (!entry) return null
     // 先恢复成功再出栈：恢复抛错时保留条目，用户可重试
@@ -662,35 +640,35 @@ export function registerIpc(): void {
   })
 
   /* ---------- tags ---------- */
-  ipcMain.handle('tags:list', () => db.listTags())
-  ipcMain.handle('tags:create', (_e, name: string, color: string | null) => {
+  handle('tags:list', () => db.listTags())
+  handle('tags:create', (_e, name: string, color: string | null) => {
     const tag = db.createTag(name.trim(), color)
     // 同名新建会复活软删除标签，旧撤销条目不再适用
     undoStore.drop('tag', tag.id)
     return tag
   })
-  ipcMain.handle('tags:rename', (_e, id: number, name: string) => db.renameTag(id, name.trim()))
-  ipcMain.handle('tags:setColor', (_e, id: number, color: string | null) =>
+  handle('tags:rename', (_e, id: number, name: string) => db.renameTag(id, name.trim()))
+  handle('tags:setColor', (_e, id: number, color: string | null) =>
     db.setTagColor(id, color),
   )
-  ipcMain.handle('tags:delete', (_e, id: number) => {
+  handle('tags:delete', (_e, id: number) => {
     const info = db.deleteTag(id)
     if (!info) throw new Error('标签不存在或已删除')
     undoStore.push({ kind: 'tag', id, label: info.name, photos: info.photos })
     broadcastLibraryChanged()
     return info
   })
-  ipcMain.handle('photos:setTags', (_e, photoId: number, tagIds: number[]) =>
+  handle('photos:setTags', (_e, photoId: number, tagIds: number[]) =>
     db.setPhotoTags(photoId, tagIds),
   )
 
-  ipcMain.handle(
+  handle(
     'photos:batchTags',
     (_e, ids: number[], addTagIds: number[], removeTagIds: number[]) =>
       db.batchTags(ids, addTagIds, removeTagIds),
   )
 
-  ipcMain.handle('photos:batchRename', async (_e, ids: number[], template: string) => {
+  handle('photos:batchRename', async (_e, ids: number[], template: string) => {
     let renamed = 0
     let skipped = 0
     let failed = 0
@@ -704,19 +682,13 @@ export function registerIpc(): void {
         continue
       }
       try {
-        const base = applyTemplate(template || '{name}', row, i)
-        const ext = path.extname(row.path)
-        const newName = `${base}${ext}`
-        const newPath = path.join(path.dirname(row.path), newName)
-        const same = newPath.toLowerCase() === row.path.toLowerCase()
-        if (same) {
+        // 目标解析为纯逻辑（O6 抽取至 imageops.resolveRenameTarget），此层只执行 IO
+        const decision = resolveRenameTarget(row, template, i, used, fs.existsSync)
+        if (decision.kind === 'skip') {
           skipped++
           continue
         }
-        if (used.has(newPath.toLowerCase()) || fs.existsSync(newPath)) {
-          skipped++
-          continue
-        }
+        const { newPath, newName } = decision
         // 重命名的 unlink/add 监听事件异步到达（awaitWriteFinish 约 600ms），必须在
         // rename 之前逐对抑制：大批量超过该延迟后，循环结束才抑制会让早期事件
         // 先行触发——旧行误标缺失、新路径重复入库、随后撞唯一路径索引计 failed。
@@ -736,26 +708,26 @@ export function registerIpc(): void {
     rekeyEditBackupsBatch(rekeyEntries)
     return { renamed, skipped, failed }
   })
-  ipcMain.handle('photos:batchRate', (_e, ids: number[], rating: number) =>
+  handle('photos:batchRate', (_e, ids: number[], rating: number) =>
     db.batchRate(ids, rating),
   )
-  ipcMain.handle('photos:batchAlbum', (_e, ids: number[], albumId: number | null) =>
+  handle('photos:batchAlbum', (_e, ids: number[], albumId: number | null) =>
     db.batchAlbum(ids, albumId),
   )
-  ipcMain.handle('photos:removeAlbum', (_e, photoId: number, albumId: number) =>
+  handle('photos:removeAlbum', (_e, photoId: number, albumId: number) =>
     db.removeFromAlbum(photoId, albumId),
   )
 
   /* ---------- albums ---------- */
-  ipcMain.handle('albums:list', () => db.listAlbums())
-  ipcMain.handle('albums:create', (_e, name: string, color: string | null) =>
+  handle('albums:list', () => db.listAlbums())
+  handle('albums:create', (_e, name: string, color: string | null) =>
     db.createAlbum(name.trim(), color),
   )
-  ipcMain.handle('albums:rename', (_e, id: number, name: string) => db.renameAlbum(id, name.trim()))
-  ipcMain.handle('albums:setColor', (_e, id: number, color: string | null) =>
+  handle('albums:rename', (_e, id: number, name: string) => db.renameAlbum(id, name.trim()))
+  handle('albums:setColor', (_e, id: number, color: string | null) =>
     db.setAlbumColor(id, color),
   )
-  ipcMain.handle('albums:delete', (_e, id: number) => {
+  handle('albums:delete', (_e, id: number) => {
     const info = db.deleteAlbum(id)
     if (!info) throw new Error('相册不存在或已删除')
     undoStore.push({ kind: 'album', id, label: info.name, photos: info.photos })
@@ -764,23 +736,23 @@ export function registerIpc(): void {
   })
 
   /* ---------- smart albums ---------- */
-  ipcMain.handle('smartAlbums:list', () => db.listSmartAlbums())
-  ipcMain.handle('smartAlbums:create', (_e, name: string, query: SmartAlbumQuery) =>
+  handle('smartAlbums:list', () => db.listSmartAlbums())
+  handle('smartAlbums:create', (_e, name: string, query: SmartAlbumQuery) =>
     db.createSmartAlbum(name.trim(), query),
   )
-  ipcMain.handle('smartAlbums:rename', (_e, id: number, name: string) =>
+  handle('smartAlbums:rename', (_e, id: number, name: string) =>
     db.renameSmartAlbum(id, name.trim()),
   )
-  ipcMain.handle(
+  handle(
     'smartAlbums:update',
     (_e, id: number, name: string, query: SmartAlbumQuery) =>
       db.updateSmartAlbum(id, name.trim(), query),
   )
-  ipcMain.handle('smartAlbums:setColor', (_e, id: number, color: string | null) =>
+  handle('smartAlbums:setColor', (_e, id: number, color: string | null) =>
     db.setSmartAlbumColor(id, color),
   )
 
-  ipcMain.handle('smartAlbums:delete', (_e, id: number) => {
+  handle('smartAlbums:delete', (_e, id: number) => {
     // 软删除（FEAT-13）：与普通相册一致纳入撤销栈，并同步广播侧栏刷新
     // （OPT-47：tags/albums/folder 删除都广播 evt:library，唯独此处曾遗漏）
     const info = db.deleteSmartAlbum(id)
@@ -791,53 +763,53 @@ export function registerIpc(): void {
   })
 
   /* ---------- window / theme ---------- */
-  ipcMain.handle('window:setTheme', (_e, mode: ThemeMode) => {
+  handle('window:setTheme', (_e, mode: ThemeMode) => {
     if (mode !== 'dark' && mode !== 'light' && mode !== 'system') return
     db.setSetting('theme', mode)
   })
 
-  ipcMain.handle('window:minimize', (e) => {
+  handle('window:minimize', (e) => {
     BrowserWindow.fromWebContents(e.sender)?.minimize()
   })
 
-  ipcMain.handle('window:maximizeToggle', (e) => {
+  handle('window:maximizeToggle', (e) => {
     const win = BrowserWindow.fromWebContents(e.sender)
     if (!win) return
     if (win.isMaximized()) win.unmaximize()
     else win.maximize()
   })
 
-  ipcMain.handle('window:isMaximized', (e) => {
+  handle('window:isMaximized', (e) => {
     return BrowserWindow.fromWebContents(e.sender)?.isMaximized() ?? false
   })
 
-  ipcMain.handle('window:close', (e) => {
+  handle('window:close', (e) => {
     BrowserWindow.fromWebContents(e.sender)?.close()
   })
 
-  ipcMain.handle('window:toggleFullscreen', () => {
+  handle('window:toggleFullscreen', () => {
     const win = BrowserWindow.getAllWindows()[0]
     if (win) win.setFullScreen(!win.isFullScreen())
   })
 
-  ipcMain.handle('app:openDataDir', () => {
+  handle('app:openDataDir', () => {
     shell.openPath(app.getPath('userData'))
   })
 
-  ipcMain.handle('app:openThumbsDir', () => {
+  handle('app:openThumbsDir', () => {
     shell.openPath(thumbsDir())
   })
 
-  ipcMain.handle('app:clearBackups', () => clearAllBackups())
+  handle('app:clearBackups', () => clearAllBackups())
 
   // 清理无主编辑备份（照片行已不存在的 id 组）：删除照片/换库遗留，backups 可收敛
-  ipcMain.handle('app:cleanupOrphanBackups', () => cleanupOrphanBackups())
+  handle('app:cleanupOrphanBackups', () => cleanupOrphanBackups())
 
-  ipcMain.handle('app:openLogsDir', () => {
+  handle('app:openLogsDir', () => {
     shell.openPath(logsDir())
   })
 
-  ipcMain.handle('app:dragOutPhotos', async (_e, ids: number[]) => {
+  handle('app:dragOutPhotos', async (_e, ids: number[]) => {
     const win = BrowserWindow.getAllWindows()[0]
     if (!win || !ids.length) return
     // 解析全部有效行：文件已不存在的项跳过（多选拖出允许部分成功）
@@ -880,30 +852,14 @@ export function registerIpc(): void {
   })
 
   /* ---------- update（手动检查，隐私优先） ---------- */
-  ipcMain.handle('update:check', () => checkForUpdates())
-  ipcMain.handle('update:download', () => downloadUpdate())
-  ipcMain.handle('update:cancelDownload', () => cancelUpdateDownload())
-  ipcMain.handle('update:install', () => installUpdate())
-  ipcMain.handle('update:getState', () => getUpdateState())
+  handle('update:check', () => checkForUpdates())
+  handle('update:download', () => downloadUpdate())
+  handle('update:cancelDownload', () => cancelUpdateDownload())
+  handle('update:install', () => installUpdate())
+  handle('update:getState', () => getUpdateState())
 }
 
 /* ---------- helpers ---------- */
-
-/** 找到包含该路径的资料库根文件夹（最长前缀匹配，Windows 路径大小写不敏感） */
-function findOwnerFolder(filePath: string, folders: FolderInfo[]): FolderInfo | null {
-  const rp = path.resolve(filePath).toLowerCase()
-  let best: FolderInfo | null = null
-  let bestLen = -1
-  for (const f of folders) {
-    const r = path.resolve(f.path).toLowerCase()
-    const prefix = r.endsWith(path.sep) ? r : r + path.sep
-    if ((rp === r || rp.startsWith(prefix)) && r.length > bestLen) {
-      best = f
-      bestLen = r.length
-    }
-  }
-  return best
-}
 
 /** EXIF 解析结果 LRU 缓存（键 path|mtime，重复查看同一照片免重复解析大文件） */
 const EXIF_CACHE_MAX = 200

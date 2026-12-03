@@ -12,10 +12,10 @@ export default defineConfig({
     environment: 'node',
     coverage: {
       // 覆盖率门禁（OPT-50）：统计 src/main + shared + build 全部源文件（含零覆盖
-      // 的入口/胶水模块，默认 all 行为）。当前真实基线 ≈ 语句 58% / 分支 51% ——
-      // 已测试模块自身在 83%/68%，但 ipc/index/watcher 等安全边界仍是 0%；
-      // 阈值锁定当前下限防止无感下滑，随 OPT-50 后续为 ipc/index 补测试后上调。
-      // 渲染层暂无测试基建，不计入。
+      // 的入口/胶水模块，默认 all 行为）。当前真实基线 ≈ 语句 63.6% / 分支 55.8%：
+      // O6/O8 后 ipcLogic 达 100%，ipc.ts 由 0 → 约 19%（handler 注册 + 通道一致性）；
+      // index/watcher/exifmeta/updater 仍为 0%，阈值保守维持在原下限，待这些安全
+      // 边界补测后再上调。渲染层暂无门禁（store 逻辑已在 tests/store.test.ts 覆盖）。
       include: ['src/main/**', 'src/shared/**', 'src/build/**'],
       thresholds: { statements: 58, branches: 51, functions: 54, lines: 61 }
     }

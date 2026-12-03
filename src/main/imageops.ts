@@ -47,6 +47,34 @@ export function applyTemplate(
   return out || 'photo'
 }
 
+/** 批量改名的目标解析结果：skip 的两种原因分别对应「同名不产生改名」与「不覆盖已有」 */
+export type RenameDecision =
+  | { kind: 'rename'; newPath: string; newName: string }
+  | { kind: 'skip'; reason: 'unchanged' | 'conflict' }
+
+/**
+ * 解析单张照片的批量改名目标（O6 自 ipc.ts 抽取为纯逻辑）。
+ * 只做判定不做 IO：本批占用集合与磁盘存在性由调用方注入，
+ * 便于单测覆盖「同名跳过 / 本批撞名 / 磁盘已存在」三类分支。
+ */
+export function resolveRenameTarget(
+  row: { path: string; name: string; taken_at: number | null; imported_at: number },
+  template: string,
+  index: number,
+  used: ReadonlySet<string>,
+  exists: (p: string) => boolean
+): RenameDecision {
+  const base = applyTemplate(template || '{name}', row, index)
+  const ext = path.extname(row.path)
+  const newName = `${base}${ext}`
+  const newPath = path.join(path.dirname(row.path), newName)
+  // 大小写变体的同名不产生实际改名：跳过而非重复 rename
+  if (newPath.toLowerCase() === row.path.toLowerCase()) return { kind: 'skip', reason: 'unchanged' }
+  // 本批已占用或磁盘已存在：跳过，绝不覆盖
+  if (used.has(newPath.toLowerCase()) || exists(newPath)) return { kind: 'skip', reason: 'conflict' }
+  return { kind: 'rename', newPath, newName }
+}
+
 interface ExportTask {
   src: string
   /** RAW 转码源对应的原始 RAW 文件路径：预览缓存缺失时按需提取嵌入预览 */

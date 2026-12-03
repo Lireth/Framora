@@ -481,9 +481,12 @@ export const useStore = create<AppState>((set, get) => ({
     const snapshot = buildQuery(get())
     const queryKey = JSON.stringify(snapshot)
     const queryChanged = queryKey !== get().lastQueryKey
+    // 同条件刷新（watcher / 库事件）保持已加载深度（O11）：此前恒定回退首页 500 条，
+    // 深度浏览时后台事件会把列表截断、滚动与查看器上下文随之丢失；条件变化才回首页
+    const limit = queryChanged ? PAGE_SIZE : Math.max(PAGE_SIZE, get().photos.length)
     set({ loading: true, photosError: null })
     try {
-      const r = await api.queryPhotos({ ...snapshot, limit: PAGE_SIZE })
+      const r = await api.queryPhotos({ ...snapshot, limit })
       if (JSON.stringify(buildQuery(get())) !== JSON.stringify(snapshot)) {
         return // 过滤条件已变化，丢弃过期结果
       }
